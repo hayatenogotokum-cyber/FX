@@ -2,266 +2,292 @@
 import streamlit as st
 import numpy as np
 import pandas as pd
+import cv2
+from PIL import Image
 import matplotlib.pyplot as plt
-from matplotlib.patches import Rectangle
-
-# ==========================================
-# Candle Image Lab Ver.2
-# Synthetic chart educational application
-# ==========================================
 
 st.set_page_config(
-    page_title="Candle Image Lab Ver.2",
+    page_title="Candle Image Lab Ver.3",
     page_icon="📊",
     layout="wide"
 )
 
-# ---------- 画面デザイン ----------
-st.title("📊 Candle Image Lab")
-st.caption("Ver.2 | 架空ローソク足の形状分析・学習アプリ")
+st.title("📊 Candle Image Lab Ver.3")
+st.caption("画像認識・形状分類の学習アプリ")
 
 st.info(
-    "このアプリは架空データのみを使用します。"
-    "実際の金融市場の予測や売買判断には使用しません。"
+    "架空チャートや練習用画像を対象とした画像認識アプリです。"
+    "実際の相場予測や売買判断には使用しません。"
 )
 
-# ---------- サイドバー ----------
-st.sidebar.header("設定")
+# -------------------------
+# 画像アップロード
+# -------------------------
 
-count = st.sidebar.slider(
-    "ローソク足の本数",
-    min_value=20,
-    max_value=150,
-    value=60,
-    step=10
+st.header("1. 画像アップロード")
+
+uploaded = st.file_uploader(
+    "練習用ローソク足画像を選択",
+    type=["png", "jpg", "jpeg"]
 )
 
-seed = st.sidebar.number_input(
-    "データ生成番号",
-    min_value=1,
-    max_value=999999,
-    value=42
-)
+def analyze_image(image):
+    rgb = np.array(image.convert("RGB"))
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
 
-volatility = st.sidebar.slider(
-    "架空データの変動幅",
-    min_value=0.5,
-    max_value=5.0,
-    value=2.0,
-    step=0.5
-)
+    # 赤色領域
+    red1 = cv2.inRange(
+        hsv,
+        np.array([0, 60, 50]),
+        np.array([12, 255, 255])
+    )
 
-# ---------- 架空データ生成 ----------
-@st.cache_data
-def generate_data(count, seed, volatility):
-    rng = np.random.default_rng(seed)
+    red2 = cv2.inRange(
+        hsv,
+        np.array([168, 60, 50]),
+        np.array([180, 255, 255])
+    )
 
-    rows = []
-    previous_close = 100.0
+    red_mask = cv2.bitwise_or(red1, red2)
 
-    for i in range(count):
-        change = rng.normal(0, volatility)
+    # 緑色領域
+    green_mask = cv2.inRange(
+        hsv,
+        np.array([35, 40, 40]),
+        np.array([90, 255, 255])
+    )
 
-        open_price = previous_close
-        close_price = max(1, open_price + change)
+    combined = cv2.bitwise_or(
+        red_mask,
+        green_mask
+    )
 
-        upper_wick = rng.uniform(0.1, volatility * 1.5)
-        lower_wick = rng.uniform(0.1, volatility * 1.5)
+    # ノイズ除去
+    kernel = np.ones((3, 3), np.uint8)
 
-        high = max(open_price, close_price) + upper_wick
-        low = max(
-            0.1,
-            min(open_price, close_price) - lower_wick
+    combined = cv2.morphologyEx(
+        combined,
+        cv2.MORPH_OPEN,
+        kernel
+    )
+
+    # 連結成分
+    count, labels, stats, centroids = (
+        cv2.connectedComponentsWithStats(
+            combined,
+            connectivity=8
+        )
+    )
+
+    objects = []
+
+    for i in range(1, count):
+        x, y, w, h, area = stats[i]
+
+        if area < 8:
+            continue
+
+        if h < 3:
+            continue
+
+        region = labels[y:y+h, x:x+w] == i
+
+        red_pixels = np.count_nonzero(
+            red_mask[y:y+h, x:x+w][region]
         )
 
-        rows.append({
-            "番号": i + 1,
-            "始値": open_price,
-            "高値": high,
-            "安値": low,
-            "終値": close_price
+        green_pixels = np.count_nonzero(
+            green_mask[y:y+h, x:x+w][region]
+        )
+
+        color = (
+            "赤"
+            if red_pixels >= green_pixels
+            else "緑"
+        )
+
+        ratio = w / max(h, 1)
+
+        if ratio > 2:
+            shape = "横長領域"
+        elif ratio < 0.25:
+            shape = "縦長領域"
+        else:
+            shape = "中間形状"
+
+        objects.append({
+            "X座標": int(x),
+            "Y座標": int(y),
+            "幅": int(w),
+            "高さ": int(h),
+            "画素数": int(area),
+            "色": color,
+            "形状": shape,
+            "幅高さ比": round(ratio, 3)
         })
 
-        previous_close = close_price
-
-    return pd.DataFrame(rows)
+    return rgb, red_mask, green_mask, objects
 
 
-df = generate_data(count, seed, volatility)
+# -------------------------
+# 画像分析
+# -------------------------
 
-# ---------- 形状分析 ----------
-def analyze_candle(row):
-    open_price = row["始値"]
-    high = row["高値"]
-    low = row["安値"]
-    close = row["終値"]
+if uploaded is not None:
 
-    body = abs(close - open_price)
-    upper = high - max(open_price, close)
-    lower = min(open_price, close) - low
-    total = max(high - low, 0.000001)
+    try:
+        image = Image.open(uploaded).convert("RGB")
 
-    if close > open_price:
-        direction = "陽線"
-    elif close < open_price:
-        direction = "陰線"
-    else:
-        direction = "同値"
+        st.header("2. 読み込んだ画像")
 
-    body_ratio = body / total * 100
+        st.image(
+            image,
+            caption="アップロード画像",
+            use_container_width=True
+        )
 
-    if body_ratio < 10:
-        shape = "小さな実体"
-    elif body_ratio > 70:
-        shape = "大きな実体"
-    else:
-        shape = "通常の実体"
+        rgb, red_mask, green_mask, objects = (
+            analyze_image(image)
+        )
 
-    if upper > body * 2 and upper > lower * 1.5:
-        wick = "上ヒゲが長い"
-    elif lower > body * 2 and lower > upper * 1.5:
-        wick = "下ヒゲが長い"
-    elif upper > body * 2 and lower > body * 2:
-        wick = "上下ヒゲが長い"
-    else:
-        wick = "標準的なヒゲ"
+        df = pd.DataFrame(objects)
 
-    return pd.Series({
-        "方向": direction,
-        "実体幅": round(body, 3),
-        "上ヒゲ": round(upper, 3),
-        "下ヒゲ": round(lower, 3),
-        "実体割合(%)": round(body_ratio, 1),
-        "実体分類": shape,
-        "ヒゲ分類": wick
-    })
+        st.header("3. 色領域分析")
 
+        c1, c2, c3 = st.columns(3)
 
-analysis = df.apply(analyze_candle, axis=1)
-result = pd.concat([df, analysis], axis=1)
+        c1.metric(
+            "赤色画素数",
+            f"{np.count_nonzero(red_mask):,}"
+        )
 
-# ---------- グラフ ----------
-st.subheader("1. 架空ローソク足チャート")
+        c2.metric(
+            "緑色画素数",
+            f"{np.count_nonzero(green_mask):,}"
+        )
 
-fig, ax = plt.subplots(figsize=(13, 5))
+        c3.metric(
+            "検出領域数",
+            f"{len(objects)}"
+        )
 
-for _, row in result.iterrows():
-    x = row["番号"]
-    o = row["始値"]
-    h = row["高値"]
-    l = row["安値"]
-    c = row["終値"]
+        col1, col2 = st.columns(2)
 
-    color = "#26a69a" if c >= o else "#ef5350"
+        with col1:
+            st.image(
+                red_mask,
+                caption="赤色領域",
+                use_container_width=True
+            )
 
-    ax.plot(
-        [x, x],
-        [l, h],
-        color=color,
-        linewidth=1.2
+        with col2:
+            st.image(
+                green_mask,
+                caption="緑色領域",
+                use_container_width=True
+            )
+
+        # -------------------------
+        # 検出位置の表示
+        # -------------------------
+
+        st.header("4. 検出位置")
+
+        overlay = rgb.copy()
+
+        for obj in objects:
+
+            x = obj["X座標"]
+            y = obj["Y座標"]
+            w = obj["幅"]
+            h = obj["高さ"]
+
+            color = (
+                (255, 80, 80)
+                if obj["色"] == "赤"
+                else (50, 220, 100)
+            )
+
+            cv2.rectangle(
+                overlay,
+                (x, y),
+                (x+w, y+h),
+                color,
+                2
+            )
+
+        st.image(
+            overlay,
+            caption="検出領域の表示",
+            use_container_width=True
+        )
+
+        # -------------------------
+        # 分析表
+        # -------------------------
+
+        st.header("5. 分析結果")
+
+        if len(df) > 0:
+
+            st.dataframe(
+                df,
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.subheader("形状の分類")
+
+            st.bar_chart(
+                df["形状"].value_counts()
+            )
+
+            st.subheader("色の分類")
+
+            st.bar_chart(
+                df["色"].value_counts()
+            )
+
+            csv = df.to_csv(
+                index=False,
+                encoding="utf-8-sig"
+            )
+
+            st.download_button(
+                "分析結果CSVをダウンロード",
+                data=csv,
+                file_name="image_analysis_ver3.csv",
+                mime="text/csv"
+            )
+
+        else:
+            st.warning(
+                "認識できる色領域がありません。"
+                "色や画像の大きさを確認してください。"
+            )
+
+        st.success("画像分析が完了しました。")
+
+    except Exception as e:
+
+        st.error(
+            f"画像分析中にエラーが発生しました: {e}"
+        )
+
+else:
+
+    st.header("2. サンプル画像")
+
+    st.write(
+        "画像をアップロードすると自動的に分析が始まります。"
     )
 
-    bottom = min(o, c)
-    height = max(abs(c - o), 0.03)
-
-    rect = Rectangle(
-        (x - 0.3, bottom),
-        0.6,
-        height,
-        facecolor=color,
-        edgecolor=color
+    st.success(
+        "アプリは正常に起動しています。"
     )
 
-    ax.add_patch(rect)
-
-ax.set_title("Synthetic Candlestick Chart")
-ax.set_xlabel("Candle Number")
-ax.set_ylabel("Synthetic Price")
-ax.grid(alpha=0.2)
-
-st.pyplot(fig)
-plt.close(fig)
-
-# ---------- 基本統計 ----------
-st.subheader("2. データ概要")
-
-col1, col2, col3, col4 = st.columns(4)
-
-col1.metric("ローソク足数", f"{len(result)}本")
-col2.metric("陽線", f"{(result['方向'] == '陽線').sum()}本")
-col3.metric("陰線", f"{(result['方向'] == '陰線').sum()}本")
-col4.metric("平均実体幅", f"{result['実体幅'].mean():.3f}")
-
-# ---------- 形状分類 ----------
-st.subheader("3. 形状分析")
-
-shape_counts = result["ヒゲ分類"].value_counts()
-
-st.bar_chart(shape_counts)
-
-col1, col2 = st.columns(2)
-
-with col1:
-    st.write("実体の分類")
-    st.bar_chart(result["実体分類"].value_counts())
-
-with col2:
-    st.write("ヒゲの分類")
-    st.bar_chart(result["ヒゲ分類"].value_counts())
-
-# ---------- 詳細データ ----------
-st.subheader("4. ローソク足ごとの分析")
-
-st.dataframe(
-    result,
-    use_container_width=True,
-    hide_index=True
-)
-
-# ---------- 個別分析 ----------
-st.subheader("5. 個別ローソク足の確認")
-
-selected = st.slider(
-    "分析するローソク足番号",
-    min_value=1,
-    max_value=count,
-    value=count
-)
-
-selected_row = result.iloc[selected - 1]
-
-st.write(f"### ローソク足 #{selected}")
-
-a, b, c = st.columns(3)
-
-a.metric("方向", selected_row["方向"])
-b.metric("実体分類", selected_row["実体分類"])
-c.metric("ヒゲ分類", selected_row["ヒゲ分類"])
-
-st.write(
-    f"実体割合：{selected_row['実体割合(%)']}%"
-)
-
-# ---------- CSV保存 ----------
-st.subheader("6. データ保存")
-
-csv = result.to_csv(
-    index=False,
-    encoding="utf-8-sig"
-)
-
-st.download_button(
-    label="分析結果をCSVでダウンロード",
-    data=csv,
-    file_name="candle_analysis.csv",
-    mime="text/csv"
-)
-
-# ---------- 動作確認 ----------
 st.divider()
 
-st.success("アプリの画面表示・データ生成・形状分析が完了しました。")
-
 st.caption(
-    "Candle Image Lab Ver.2 | Synthetic educational data only"
+    "Candle Image Lab Ver.3 | Educational image processing"
 )
