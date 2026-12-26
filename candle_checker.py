@@ -4,372 +4,326 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
-from PIL import Image, ImageFilter, ImageEnhance
+from PIL import Image
 from io import BytesIO
 import cv2
 
 st.set_page_config(
-    page_title="Candle Image Lab Ver.8",
+    page_title="Image Pattern Lab Ver.9",
     page_icon="📊",
     layout="wide"
 )
 
-st.title("Candle Image Lab Ver.8")
-st.caption("Synthetic chart generation and image-processing laboratory")
+st.title("Image Pattern Lab Ver.9")
+st.caption("Synthetic image pattern similarity laboratory")
 
 # =====================================
-# 1. 架空データ生成
+# 1. 架空チャート生成
 # =====================================
 
-def generate_data(count, seed, volatility):
+def generate_chart(pattern, seed=42, count=40):
     rng = np.random.default_rng(seed)
-    close = [100.0]
 
-    for _ in range(count):
-        close.append(
-            max(1, close[-1] + rng.normal(0, volatility))
+    x = np.arange(count)
+
+    if pattern == "山型":
+        values = 100 + 10 * np.sin(
+            np.linspace(0, np.pi, count)
         )
 
-    rows = []
-
-    for i in range(1, len(close)):
-        o = close[i - 1]
-        c = close[i]
-
-        wick = abs(rng.normal(0.5, 0.25)) + 0.1
-
-        h = max(o, c) + wick * rng.uniform(0.4, 1.5)
-        l = min(o, c) - wick * rng.uniform(0.4, 1.5)
-
-        rows.append({
-            "index": i,
-            "open": o,
-            "high": h,
-            "low": l,
-            "close": c
-        })
-
-    return pd.DataFrame(rows)
-
-
-# =====================================
-# 2. チャート画像生成
-# =====================================
-
-def create_chart(df, palette):
-    fig, ax = plt.subplots(figsize=(14, 7))
-
-    for _, r in df.iterrows():
-        x = r["index"]
-        o = r["open"]
-        h = r["high"]
-        l = r["low"]
-        c = r["close"]
-
-        if c > o:
-            color = palette[0]
-        elif c < o:
-            color = palette[1]
-        else:
-            color = "#888888"
-
-        ax.plot(
-            [x, x], [l, h],
-            color=color,
-            linewidth=1.5
+    elif pattern == "谷型":
+        values = 100 - 10 * np.sin(
+            np.linspace(0, np.pi, count)
         )
 
-        bottom = min(o, c)
-        height = max(abs(c - o), 0.02)
+    elif pattern == "横ばい":
+        values = np.ones(count) * 100
+
+    elif pattern == "波型":
+        values = 100 + 5 * np.sin(
+            np.linspace(0, 4 * np.pi, count)
+        )
+
+    elif pattern == "右肩上がり":
+        values = np.linspace(90, 110, count)
+
+    else:
+        values = np.linspace(110, 90, count)
+
+    values = values + rng.normal(0, 0.7, count)
+
+    fig, ax = plt.subplots(figsize=(10, 4))
+
+    for i in range(count):
+        o = values[i] + rng.normal(0, 0.5)
+        c = values[i] + rng.normal(0, 0.5)
+        h = max(o, c) + rng.uniform(0.2, 1.0)
+        l = min(o, c) - rng.uniform(0.2, 1.0)
+
+        color = "#16A34A" if c >= o else "#DC2626"
+
+        ax.plot([i, i], [l, h], color=color)
 
         ax.add_patch(
             Rectangle(
-                (x - 0.3, bottom),
+                (i - 0.3, min(o, c)),
                 0.6,
-                height,
-                facecolor=color,
-                edgecolor=color
+                max(abs(c - o), 0.05),
+                color=color
             )
         )
 
-    ax.set_title("Synthetic Candlestick Chart")
-    ax.set_xlabel("Index")
-    ax.set_ylabel("Synthetic Value")
     ax.grid(alpha=0.2)
-
+    ax.set_title("Synthetic Pattern: " + pattern)
     fig.tight_layout()
 
     buffer = BytesIO()
     fig.savefig(
         buffer,
         format="png",
-        dpi=150,
-        bbox_inches="tight"
+        dpi=120
     )
     buffer.seek(0)
 
-    return fig, buffer
+    plt.close(fig)
+
+    return Image.open(buffer).convert("RGB")
 
 
 # =====================================
-# 3. 一般的な画像処理
+# 2. 画像特徴量
 # =====================================
 
-def process_image(image, threshold):
-    rgb = np.array(image.convert("RGB"))
+def image_features(image):
+    image = image.convert("L")
+    image = image.resize((128, 128))
 
-    gray = cv2.cvtColor(
-        rgb,
-        cv2.COLOR_RGB2GRAY
+    arr = np.array(image)
+
+    edges = cv2.Canny(arr, 50, 150)
+
+    histogram = cv2.calcHist(
+        [arr],
+        [0],
+        None,
+        [32],
+        [0, 256]
+    ).flatten()
+
+    histogram = histogram / (
+        np.linalg.norm(histogram) + 1e-8
     )
 
-    # 明暗による輪郭抽出
-    blurred = cv2.GaussianBlur(
-        gray,
-        (3, 3),
-        0
-    )
-
-    edges = cv2.Canny(
-        blurred,
-        threshold,
-        threshold * 2
-    )
-
-    # 輪郭の取得
-    contours, _ = cv2.findContours(
+    edge_feature = cv2.resize(
         edges,
-        cv2.RETR_EXTERNAL,
-        cv2.CHAIN_APPROX_SIMPLE
+        (32, 32)
+    ).flatten().astype(float)
+
+    edge_feature /= (
+        np.linalg.norm(edge_feature) + 1e-8
     )
 
-    result = rgb.copy()
-    records = []
+    return np.concatenate([
+        histogram,
+        edge_feature
+    ])
 
-    for i, contour in enumerate(contours):
-        area = cv2.contourArea(contour)
 
-        if area < 8:
-            continue
+# =====================================
+# 3. 類似度計算
+# =====================================
 
-        x, y, w, h = cv2.boundingRect(contour)
+def similarity(a, b):
+    denominator = (
+        np.linalg.norm(a) *
+        np.linalg.norm(b)
+    )
 
-        cv2.rectangle(
-            result,
-            (x, y),
-            (x + w, y + h),
-            (255, 180, 0),
-            2
+    if denominator == 0:
+        return 0.0
+
+    score = np.dot(a, b) / denominator
+
+    return float(np.clip(score, 0, 1) * 100)
+
+
+# =====================================
+# 4. お手本パターン作成
+# =====================================
+
+st.header("① お手本パターン")
+
+patterns = [
+    "山型",
+    "谷型",
+    "横ばい",
+    "波型",
+    "右肩上がり",
+    "右肩下がり"
+]
+
+reference_images = {}
+
+cols = st.columns(3)
+
+for i, name in enumerate(patterns):
+    image = generate_chart(
+        name,
+        seed=100 + i
+    )
+
+    reference_images[name] = image
+
+    with cols[i % 3]:
+        st.image(
+            image,
+            caption=name,
+            use_container_width=True
         )
 
-        records.append({
-            "ID": i + 1,
-            "X": x,
-            "Y": y,
-            "幅": w,
-            "高さ": h,
-            "面積": round(area, 1),
-            "縦横比": round(h / max(w, 1), 2)
-        })
-
-    return (
-        Image.fromarray(edges),
-        Image.fromarray(result),
-        pd.DataFrame(records)
-    )
-
 
 # =====================================
-# 4. サイドバー
+# 5. 画像アップロード
 # =====================================
-
-st.sidebar.header("デモ画像設定")
-
-count = st.sidebar.slider(
-    "生成するデータ数",
-    30, 200, 80
-)
-
-seed = st.sidebar.number_input(
-    "乱数シード",
-    1, 999999, 42
-)
-
-volatility = st.sidebar.slider(
-    "変動幅",
-    0.1, 3.0, 1.0
-)
-
-palette_name = st.sidebar.selectbox(
-    "チャート配色",
-    ["赤・青", "赤・緑", "白・黒"]
-)
-
-palettes = {
-    "赤・青": ("#E53935", "#1976D2"),
-    "赤・緑": ("#16A34A", "#DC2626"),
-    "白・黒": ("#FFFFFF", "#333333")
-}
-
-palette = palettes[palette_name]
-
-# =====================================
-# 5. 架空チャート生成
-# =====================================
-
-st.header("① 架空チャート画像の生成")
-
-df = generate_data(
-    count,
-    int(seed),
-    volatility
-)
-
-fig, buffer = create_chart(df, palette)
-
-st.pyplot(fig)
-plt.close(fig)
-
-st.download_button(
-    "PNG画像をダウンロード",
-    data=buffer.getvalue(),
-    file_name="synthetic_chart_ver8.png",
-    mime="image/png"
-)
-
-csv_data = df.to_csv(
-    index=False
-).encode("utf-8-sig")
-
-st.download_button(
-    "架空データCSVをダウンロード",
-    data=csv_data,
-    file_name="synthetic_data_ver8.csv",
-    mime="text/csv"
-)
 
 st.divider()
-
-# =====================================
-# 6. 画像アップロード
-# =====================================
-
 st.header("② 画像アップロード")
 
 uploaded = st.file_uploader(
-    "画像を選択してください",
+    "比較したい架空画像を選択",
     type=["png", "jpg", "jpeg"]
 )
 
-threshold = st.slider(
-    "輪郭検出の感度",
-    10, 150, 50
-)
+if uploaded:
 
-if uploaded is not None:
+    target = Image.open(uploaded).convert("RGB")
 
-    image = Image.open(uploaded).convert("RGB")
-
-    st.subheader("アップロード画像")
     st.image(
-        image,
+        target,
+        caption="比較対象画像",
         use_container_width=True
     )
 
     # =================================
-    # 7. 画像処理
+    # 6. 比較
     # =================================
 
-    st.header("③ 画像処理")
+    st.header("③ 類似画像検索")
 
-    edges, overlay, records = process_image(
-        image,
-        threshold
+    target_feature = image_features(target)
+
+    results = []
+
+    for name, reference in reference_images.items():
+
+        ref_feature = image_features(reference)
+
+        score = similarity(
+            target_feature,
+            ref_feature
+        )
+
+        results.append({
+            "pattern": name,
+            "similarity": round(score, 2),
+            "image": reference
+        })
+
+    results.sort(
+        key=lambda x: x["similarity"],
+        reverse=True
     )
 
-    col1, col2 = st.columns(2)
+    st.subheader("最も似ているパターン")
 
-    with col1:
-        st.write("輪郭検出")
+    best = results[0]
+
+    left, right = st.columns(2)
+
+    with left:
         st.image(
-            edges,
-            use_container_width=True
+            target,
+            caption="比較対象"
         )
 
-    with col2:
-        st.write("検出位置")
+    with right:
         st.image(
-            overlay,
-            use_container_width=True
+            best["image"],
+            caption="最も類似したお手本：" + best["pattern"]
         )
 
-    # =================================
-    # 8. 結果表示
-    # =================================
-
-    st.header("④ 検出結果")
-
-    a, b, c = st.columns(3)
-
-    a.metric(
-        "検出領域数",
-        len(records)
+    st.metric(
+        "画像特徴量の類似度",
+        f"{best['similarity']:.2f}%"
     )
 
-    if len(records) > 0:
-        b.metric(
-            "平均幅",
-            round(records["幅"].mean(), 1)
-        )
-
-        c.metric(
-            "平均高さ",
-            round(records["高さ"].mean(), 1)
-        )
-
-        st.dataframe(
-            records,
-            use_container_width=True
-        )
-
-        st.download_button(
-            "検出結果CSVを保存",
-            records.to_csv(
-                index=False
-            ).encode("utf-8-sig"),
-            "image_regions_ver8.csv",
-            "text/csv"
-        )
-
-    else:
-        st.warning(
-            "検出領域がありません。感度を変更してください。"
-        )
-
     # =================================
-    # 9. 画像情報
+    # 7. ランキング
     # =================================
 
-    st.header("⑤ 画像情報")
+    st.subheader("類似度ランキング")
 
-    st.json({
-        "ファイル名": uploaded.name,
-        "画像幅": image.width,
-        "画像高さ": image.height,
-        "画像形式": uploaded.type,
-        "検出領域数": len(records)
-    })
+    ranking = pd.DataFrame([
+        {
+            "順位": i + 1,
+            "パターン": item["pattern"],
+            "類似度": item["similarity"]
+        }
+        for i, item in enumerate(results)
+    ])
+
+    st.dataframe(
+        ranking,
+        use_container_width=True
+    )
+
+    st.bar_chart(
+        ranking.set_index("パターン")["類似度"]
+    )
+
+    # =================================
+    # 8. 上位画像
+    # =================================
+
+    st.subheader("上位パターン画像")
+
+    top_cols = st.columns(3)
+
+    for i, item in enumerate(results[:3]):
+
+        with top_cols[i]:
+            st.image(
+                item["image"],
+                caption=(
+                    item["pattern"] +
+                    " / " +
+                    str(item["similarity"]) +
+                    "%"
+                ),
+                use_container_width=True
+            )
+
+    # =================================
+    # 9. CSV
+    # =================================
+
+    st.download_button(
+        "比較結果CSVをダウンロード",
+        ranking.to_csv(
+            index=False
+        ).encode("utf-8-sig"),
+        "pattern_similarity_ver9.csv",
+        "text/csv"
+    )
 
 else:
     st.info(
-        "まず上で生成した架空チャート画像を"
-        "ダウンロードし、ここにアップロードしてください。"
+        "架空の画像をアップロードすると、"
+        "お手本画像との類似度を比較できます。"
     )
 
-st.divider()
-
 st.caption(
-    "本アプリは架空データによる画像処理学習用です。"
-    "輪郭検出は一般的な画像領域の検出であり、"
-    "ローソク足の正確な認識や相場予測を行うものではありません。"
+    "架空データの画像比較学習用です。"
+    "類似度は画像特徴量の比較値であり、"
+    "予測確率や認識精度を表すものではありません。"
 )
