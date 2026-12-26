@@ -1,479 +1,351 @@
 
 import streamlit as st
 import numpy as np
-import pandas as pd
 import matplotlib.pyplot as plt
-from matplotlib.patches import Rectangle
-from io import BytesIO
-import random
+from PIL import Image
+import io
+import hashlib
 
 st.set_page_config(
-    page_title="Pattern AI Ver.10",
+    page_title="Synthetic Pattern Finder Ver.12",
     page_icon="📊",
     layout="wide"
 )
 
-st.title("Pattern AI Ver.10")
-st.caption("Synthetic Candlestick Pattern Classification Lab")
+st.title("📊 Synthetic Pattern Finder Ver.12")
+st.caption("架空チャート画像の類似パターン検索・画像認識学習アプリ")
 
-# ==========================================
-# 1. パターンの定義
-# ==========================================
+st.info(
+    "このアプリは架空の学習用チャートだけを扱います。"
+    "実際の金融市場の分析や売買判断には使用できません。"
+)
+
+# -----------------------------
+# 架空パターン生成
+# -----------------------------
 
 PATTERNS = {
-    "Three Black Crows": [
-        (0.90, 0.70, 0.05, 0.05),
-        (0.72, 0.48, 0.05, 0.05),
-        (0.50, 0.25, 0.05, 0.05)
-    ],
-    "Bullish Harami": [
-        (0.85, 0.35, 0.05, 0.05),
-        (0.52, 0.65, 0.03, 0.03)
-    ],
-    "Piercing Line": [
-        (0.85, 0.40, 0.04, 0.04),
-        (0.32, 0.72, 0.04, 0.04)
-    ],
-    "Hammer": [
-        (0.48, 0.52, 0.06, 0.40)
-    ],
-    "Morning Star": [
-        (0.85, 0.35, 0.04, 0.04),
-        (0.36, 0.34, 0.03, 0.03),
-        (0.40, 0.78, 0.04, 0.04)
-    ],
-    "Gravestone Doji": [
-        (0.50, 0.50, 0.40, 0.03)
-    ],
-    "Three Inside Up": [
-        (0.88, 0.35, 0.04, 0.04),
-        (0.55, 0.68, 0.03, 0.03),
-        (0.65, 0.90, 0.04, 0.04)
-    ],
-    "Bearish Harami": [
-        (0.30, 0.85, 0.05, 0.05),
-        (0.65, 0.55, 0.03, 0.03)
-    ],
-    "Dark Cloud Cover": [
-        (0.30, 0.85, 0.04, 0.04),
-        (0.90, 0.45, 0.04, 0.04)
-    ],
-    "Bullish Kicker": [
-        (0.85, 0.35, 0.04, 0.04),
-        (0.25, 0.85, 0.04, 0.04)
-    ]
+    "Pattern A": [10, 12, 11, 15, 14, 18, 17, 22, 20, 25],
+    "Pattern B": [25, 22, 23, 19, 20, 16, 17, 12, 13, 9],
+    "Pattern C": [10, 16, 20, 15, 11, 14, 19, 23, 18, 12],
+    "Pattern D": [20, 15, 11, 14, 19, 23, 18, 13, 10, 15],
+    "Pattern E": [10, 13, 11, 14, 12, 15, 13, 16, 14, 17],
+    "Pattern F": [20, 17, 19, 15, 17, 13, 15, 11, 13, 9],
+    "Pattern G": [10, 15, 20, 23, 25, 22, 18, 14, 11, 8],
+    "Pattern H": [8, 12, 16, 20, 23, 21, 17, 13, 10, 8],
+    "Pattern I": [10, 18, 12, 20, 14, 22, 16, 24, 18, 26],
+    "Pattern J": [25, 17, 23, 15, 21, 13, 19, 11, 17, 9],
+    "Pattern K": [10, 12, 16, 20, 17, 14, 12, 15, 19, 23],
+    "Pattern L": [22, 18, 14, 11, 14, 17, 20, 17, 13, 10],
+    "Pattern M": [10, 18, 22, 19, 15, 13, 16, 20, 23, 25],
+    "Pattern N": [25, 21, 17, 14, 17, 20, 18, 14, 11, 8],
+    "Pattern O": [10, 14, 18, 14, 10, 14, 18, 14, 10, 14],
+    "Pattern P": [18, 14, 10, 14, 18, 14, 10, 14, 18, 14],
 }
 
-# ==========================================
-# 2. 架空ローソク足データを生成
-# ==========================================
+# -----------------------------
+# 画像生成
+# -----------------------------
 
-def make_sample(pattern, seed=None, noise=0.025):
-
+def make_chart(values, seed=0):
     rng = np.random.default_rng(seed)
 
-    template = PATTERNS[pattern]
-    candles = []
+    fig, ax = plt.subplots(figsize=(6, 3.5))
+    fig.patch.set_facecolor("#101010")
+    ax.set_facecolor("#101010")
 
-    for o, c, upper, lower in template:
+    values = np.array(values, dtype=float)
+    x = np.arange(len(values))
 
-        o += rng.normal(0, noise)
-        c += rng.normal(0, noise)
+    for i, value in enumerate(values):
+        previous = values[i - 1] if i > 0 else value - 1
+        is_up = value >= previous
 
-        upper = max(0.015, upper + rng.normal(0, noise / 2))
-        lower = max(0.015, lower + rng.normal(0, noise / 2))
+        color = "#00dc78" if is_up else "#ff4040"
 
-        high = max(o, c) + upper
-        low = min(o, c) - lower
+        open_value = previous
+        close_value = value
 
-        candles.append({
-            "open": o,
-            "close": c,
-            "high": high,
-            "low": low
-        })
-
-    return pd.DataFrame(candles)
-
-
-# ==========================================
-# 3. 特徴量を作る
-# ==========================================
-
-def extract_features(df):
-
-    values = df[
-        ["open", "high", "low", "close"]
-    ].to_numpy(dtype=float)
-
-    minimum = values.min()
-    maximum = values.max()
-
-    scale = maximum - minimum
-
-    if scale < 1e-8:
-        scale = 1.0
-
-    values = (values - minimum) / scale
-
-    # 最大3本にそろえる
-    padded = np.zeros((3, 4))
-
-    for i in range(min(3, len(values))):
-        padded[i] = values[i]
-
-    return padded.flatten()
-
-
-# ==========================================
-# 4. 類似度
-# ==========================================
-
-def calculate_similarity(a, b):
-
-    distance = np.linalg.norm(a - b)
-
-    # 距離を0～100の比較スコアに変換
-    score = 100 * np.exp(-distance * 1.5)
-
-    return float(np.clip(score, 0, 100))
-
-
-# ==========================================
-# 5. チャート描画
-# ==========================================
-
-def draw_chart(df, title):
-
-    fig, ax = plt.subplots(figsize=(7, 3.5))
-
-    for i, row in df.iterrows():
-
-        o = row["open"]
-        c = row["close"]
-        h = row["high"]
-        l = row["low"]
-
-        color = "#16A34A" if c >= o else "#DC2626"
+        high = max(open_value, close_value) + rng.uniform(0.5, 2)
+        low = min(open_value, close_value) - rng.uniform(0.5, 2)
 
         ax.plot(
             [i, i],
-            [l, h],
+            [low, high],
             color=color,
-            linewidth=2
+            linewidth=1.5
         )
 
-        body_height = max(abs(c - o), 0.012)
+        bottom = min(open_value, close_value)
+        height = max(abs(close_value - open_value), 0.5)
 
-        rect = Rectangle(
-            (i - 0.22, min(o, c)),
-            0.44,
-            body_height,
-            facecolor=color,
-            edgecolor=color
+        ax.bar(
+            i,
+            height,
+            bottom=bottom,
+            width=0.55,
+            color=color
         )
 
-        ax.add_patch(rect)
+    ax.set_xlim(-1, len(values))
+    ax.set_ylim(min(values) - 5, max(values) + 5)
+    ax.axis("off")
 
-    ax.set_title(title)
-    ax.set_xticks(range(len(df)))
-    ax.set_xlabel("Synthetic candle sequence")
-    ax.grid(alpha=0.2)
-
-    fig.tight_layout()
-
-    return fig
-
-
-def image_bytes(fig):
-
-    buffer = BytesIO()
-
-    fig.savefig(
-        buffer,
-        format="png",
-        dpi=120,
-        bbox_inches="tight"
+    fig.text(
+        0.5, 0.03,
+        "SYNTHETIC LEARNING SAMPLE",
+        color="#aaaaaa",
+        ha="center",
+        fontsize=9
     )
 
-    buffer.seek(0)
+    buf = io.BytesIO()
+    fig.savefig(
+        buf,
+        format="png",
+        facecolor=fig.get_facecolor(),
+        bbox_inches="tight",
+        dpi=100
+    )
+    plt.close(fig)
+    buf.seek(0)
 
-    return buffer.getvalue()
+    return Image.open(buf).convert("RGB")
 
 
-# ==========================================
-# 6. お手本データベース
-# ==========================================
+# -----------------------------
+# 学習画像の識別
+# -----------------------------
 
-@st.cache_data
-def build_database():
+def make_token_image(image):
+    """
+    アプリ生成画像に識別用の小さな画素パターンを付ける。
+    この印がある画像だけを比較対象にする。
+    """
+    image = image.copy().convert("RGB")
+    pixels = np.array(image)
 
-    database = []
+    token = [
+        255, 0, 255, 0,
+        255, 255, 0, 255,
+        0, 255, 255, 0,
+        255, 0, 0, 255
+    ]
 
-    for pattern_index, pattern in enumerate(PATTERNS):
+    h, w, _ = pixels.shape
 
-        for sample_number in range(5):
+    for i, value in enumerate(token):
+        x = 3 + i
+        y = 3
+        pixels[y, x] = [value, 255 - value, 127]
 
-            df = make_sample(
-                pattern,
-                seed=pattern_index * 100 + sample_number,
-                noise=0.012
+    return Image.fromarray(pixels)
+
+
+def has_valid_token(image):
+    pixels = np.array(image.convert("RGB"))
+
+    token = [
+        255, 0, 255, 0,
+        255, 255, 0, 255,
+        0, 255, 255, 0,
+        255, 0, 0, 255
+    ]
+
+    if pixels.shape[0] < 5 or pixels.shape[1] < 20:
+        return False
+
+    for i, value in enumerate(token):
+        actual = pixels[3, 3 + i].astype(int)
+        expected = np.array(
+            [value, 255 - value, 127]
+        )
+
+        if np.max(np.abs(actual - expected)) > 5:
+            return False
+
+    return True
+
+
+# -----------------------------
+# 画像特徴の抽出
+# -----------------------------
+
+def extract_features(image):
+    image = image.convert("L").resize((100, 70))
+    arr = np.asarray(image, dtype=np.float32) / 255.0
+
+    # 明るさの違いをある程度ならす
+    arr = arr - np.mean(arr)
+
+    norm = np.linalg.norm(arr)
+    if norm > 0:
+        arr = arr / norm
+
+    return arr.flatten()
+
+
+def similarity(image1, image2):
+    a = extract_features(image1)
+    b = extract_features(image2)
+
+    distance = np.linalg.norm(a - b)
+
+    score = 100 * np.exp(-distance * 1.5)
+
+    return round(float(score), 2)
+
+
+# -----------------------------
+# 参考画像の作成
+# -----------------------------
+
+reference_images = {}
+
+for i, (name, values) in enumerate(PATTERNS.items()):
+    image = make_chart(values, seed=i)
+    reference_images[name] = make_token_image(image)
+
+
+# -----------------------------
+# パターン一覧
+# -----------------------------
+
+st.header("① 架空パターン一覧")
+
+names = list(reference_images.keys())
+
+for row in range(0, len(names), 4):
+    cols = st.columns(4)
+
+    for col, name in zip(cols, names[row:row + 4]):
+        with col:
+            st.image(
+                reference_images[name],
+                caption=name,
+                use_container_width=True
             )
 
-            database.append({
-                "pattern": pattern,
-                "sample": sample_number + 1,
-                "features": extract_features(df),
-                "data": df
+
+# -----------------------------
+# 画像ダウンロード
+# -----------------------------
+
+st.header("② 学習用画像をダウンロード")
+
+selected_name = st.selectbox(
+    "ダウンロードするパターン",
+    names
+)
+
+download_buffer = io.BytesIO()
+reference_images[selected_name].save(
+    download_buffer,
+    format="PNG"
+)
+
+st.download_button(
+    "📥 このパターン画像をダウンロード",
+    data=download_buffer.getvalue(),
+    file_name=f"{selected_name}.png",
+    mime="image/png"
+)
+
+
+# -----------------------------
+# 画像アップロード
+# -----------------------------
+
+st.header("③ 画像をアップロードして比較")
+
+uploaded_file = st.file_uploader(
+    "このアプリでダウンロードしたPNG画像を選択",
+    type=["png"]
+)
+
+if uploaded_file is not None:
+
+    uploaded_image = Image.open(uploaded_file).convert("RGB")
+
+    if not has_valid_token(uploaded_image):
+
+        st.error(
+            "この画像は比較できません。"
+            "このアプリからダウンロードした"
+            "学習用PNG画像を使用してください。"
+        )
+
+    else:
+
+        st.subheader("アップロード画像")
+        st.image(
+            uploaded_image,
+            caption="比較する画像",
+            width=450
+        )
+
+        # -----------------------------
+        # 類似度比較
+        # -----------------------------
+
+        results = []
+
+        for name, ref_image in reference_images.items():
+
+            score = similarity(
+                uploaded_image,
+                ref_image
+            )
+
+            results.append({
+                "name": name,
+                "score": score,
+                "image": ref_image
             })
 
-    return database
-
-
-database = build_database()
-
-# ==========================================
-# 7. パターン一覧
-# ==========================================
-
-st.header("① 登録済みパターン")
-
-st.write(
-    f"登録パターン数：{len(PATTERNS)}種類"
-)
-
-st.write(
-    f"お手本データ数：{len(database)}件"
-)
-
-with st.expander("登録パターン一覧を見る"):
-
-    for pattern in PATTERNS:
-
-        st.write("・" + pattern)
-
-
-# ==========================================
-# 8. 架空の新規データを作成
-# ==========================================
-
-st.divider()
-
-st.header("② 新しい架空データ")
-
-pattern_names = list(PATTERNS.keys())
-
-selected = st.selectbox(
-    "テスト用データの種類（検証用）",
-    pattern_names
-)
-
-noise_level = st.slider(
-    "形状のばらつき",
-    min_value=0.0,
-    max_value=0.12,
-    value=0.04,
-    step=0.01
-)
-
-seed = st.number_input(
-    "データ番号",
-    min_value=1,
-    max_value=999999,
-    value=123
-)
-
-if st.button("新しい架空データを生成して分類", type="primary"):
-
-    query = make_sample(
-        selected,
-        seed=int(seed),
-        noise=noise_level
-    )
-
-    query_feature = extract_features(query)
-
-    fig = draw_chart(
-        query,
-        "New Synthetic Sample"
-    )
-
-    st.subheader("入力された架空パターン")
-
-    st.pyplot(fig)
-
-    plt.close(fig)
-
-    # ======================================
-    # 9. データベースとの比較
-    # ======================================
-
-    results = []
-
-    for item in database:
-
-        score = calculate_similarity(
-            query_feature,
-            item["features"]
+        results.sort(
+            key=lambda x: x["score"],
+            reverse=True
         )
 
-        results.append({
-            "pattern": item["pattern"],
-            "sample": item["sample"],
-            "similarity": score,
-            "data": item["data"]
-        })
+        st.header("④ 似ているパターン TOP3")
 
-    results.sort(
-        key=lambda x: x["similarity"],
-        reverse=True
-    )
+        for rank, result in enumerate(results[:3], 1):
 
-    # パターンごとに最高スコアを抽出
-    best_by_pattern = {}
+            st.divider()
 
-    for item in results:
-
-        name = item["pattern"]
-
-        if name not in best_by_pattern:
-            best_by_pattern[name] = item
-
-    ranking = sorted(
-        best_by_pattern.values(),
-        key=lambda x: x["similarity"],
-        reverse=True
-    )
-
-    # ======================================
-    # 10. 結果表示
-    # ======================================
-
-    st.divider()
-    st.header("③ 分類結果")
-
-    best = ranking[0]
-
-    st.metric(
-        "最も近いパターン",
-        best["pattern"],
-        f"{best['similarity']:.2f}%"
-    )
-
-    st.write(
-        "以下は架空データ同士の形状比較結果です。"
-    )
-
-    # ======================================
-    # 11. お手本画像との比較
-    # ======================================
-
-    st.subheader("入力画像と最も近いお手本")
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-
-        fig1 = draw_chart(
-            query,
-            "Input Pattern"
-        )
-
-        st.pyplot(fig1)
-        plt.close(fig1)
-
-    with col2:
-
-        fig2 = draw_chart(
-            best["data"],
-            best["pattern"]
-        )
-
-        st.pyplot(fig2)
-        plt.close(fig2)
-
-    # ======================================
-    # 12. 上位3候補
-    # ======================================
-
-    st.divider()
-
-    st.subheader("類似パターン TOP 3")
-
-    for i, item in enumerate(ranking[:3]):
-
-        st.write(
-            f"### {i + 1}位：{item['pattern']}"
-        )
-
-        st.progress(
-            int(item["similarity"])
-        )
-
-        st.write(
-            f"比較スコア：{item['similarity']:.2f}%"
-        )
-
-        fig = draw_chart(
-            item["data"],
-            item["pattern"]
-        )
-
-        st.pyplot(fig)
-        plt.close(fig)
-
-    # ======================================
-    # 13. ランキング表
-    # ======================================
-
-    st.divider()
-
-    st.subheader("全パターン比較")
-
-    ranking_df = pd.DataFrame([
-        {
-            "順位": i + 1,
-            "パターン名": item["pattern"],
-            "類似度スコア": round(
-                item["similarity"], 2
+            st.subheader(
+                f"第{rank}位：{result['name']}"
             )
-        }
-        for i, item in enumerate(ranking)
-    ])
 
-    st.dataframe(
-        ranking_df,
-        use_container_width=True
-    )
+            st.metric(
+                "画像の類似度",
+                f"{result['score']}%"
+            )
 
-    st.download_button(
-        "比較結果CSVを保存",
-        ranking_df.to_csv(
-            index=False
-        ).encode("utf-8-sig"),
-        "pattern_results_ver10.csv",
-        "text/csv"
-    )
+            col1, col2 = st.columns(2)
 
-    st.success(
-        "架空データの分類が完了しました。"
-    )
+            with col1:
+                st.image(
+                    uploaded_image,
+                    caption="アップロード画像",
+                    use_container_width=True
+                )
 
-else:
+            with col2:
+                st.image(
+                    result["image"],
+                    caption="最も似ている参考画像",
+                    use_container_width=True
+                )
 
-    st.info(
-        "上のボタンを押すと、新しい架空データを生成して"
-        "登録済みのお手本と比較します。"
-    )
-
-
-# ==========================================
-# 14. 説明
-# ==========================================
+        st.caption(
+            "類似度は画像の画素特徴に基づく参考値です。"
+            "パターンの意味や将来の動きを示すものではありません。"
+        )
 
 st.divider()
 
 st.caption(
-    "このアプリは架空ローソク足の分類学習用です。"
-    "類似度スコアは予測確率や認識精度ではありません。"
+    "Ver.12 | Synthetic Image Similarity Search"
 )
