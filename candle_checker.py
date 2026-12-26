@@ -1,40 +1,45 @@
 
 import streamlit as st
-import pandas as pd
 import numpy as np
+import pandas as pd
 import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
-from datetime import datetime
+from PIL import Image, ImageFilter, ImageEnhance
+from io import BytesIO
+import cv2
 
 st.set_page_config(
-    page_title="Candle Analysis AI Ver.7",
+    page_title="Candle Image Lab Ver.8",
     page_icon="📊",
     layout="wide"
 )
 
-st.title("Candle Analysis AI Ver.7")
-st.caption("Synthetic Candlestick Analysis & Pattern Learning Lab")
+st.title("Candle Image Lab Ver.8")
+st.caption("Synthetic chart generation and image-processing laboratory")
 
-# -----------------------------
-# 1. データ生成
-# -----------------------------
+# =====================================
+# 1. 架空データ生成
+# =====================================
 
-def generate_data(n=100, seed=42, volatility=1.0):
+def generate_data(count, seed, volatility):
     rng = np.random.default_rng(seed)
     close = [100.0]
 
-    for i in range(1, n + 1):
-        change = rng.normal(0, volatility)
-        close.append(max(1, close[-1] + change))
+    for _ in range(count):
+        close.append(
+            max(1, close[-1] + rng.normal(0, volatility))
+        )
 
     rows = []
 
     for i in range(1, len(close)):
         o = close[i - 1]
         c = close[i]
-        spread = abs(rng.normal(0.5, 0.3)) + 0.1
-        h = max(o, c) + spread * rng.uniform(0.3, 1.5)
-        l = min(o, c) - spread * rng.uniform(0.3, 1.5)
+
+        wick = abs(rng.normal(0.5, 0.25)) + 0.1
+
+        h = max(o, c) + wick * rng.uniform(0.4, 1.5)
+        l = min(o, c) - wick * rng.uniform(0.4, 1.5)
 
         rows.append({
             "index": i,
@@ -47,385 +52,324 @@ def generate_data(n=100, seed=42, volatility=1.0):
     return pd.DataFrame(rows)
 
 
-# -----------------------------
-# 2. ローソク足の特徴量
-# -----------------------------
+# =====================================
+# 2. チャート画像生成
+# =====================================
 
-def calculate_features(df):
-    x = df.copy()
+def create_chart(df, palette):
+    fig, ax = plt.subplots(figsize=(14, 7))
 
-    x["body"] = abs(x["close"] - x["open"])
-    x["range"] = x["high"] - x["low"]
-
-    x["upper_wick"] = (
-        x["high"] - x[["open", "close"]].max(axis=1)
-    )
-
-    x["lower_wick"] = (
-        x[["open", "close"]].min(axis=1) - x["low"]
-    )
-
-    x["body_ratio"] = (
-        x["body"] / x["range"].replace(0, np.nan)
-    )
-
-    x["upper_ratio"] = (
-        x["upper_wick"] / x["range"].replace(0, np.nan)
-    )
-
-    x["lower_ratio"] = (
-        x["lower_wick"] / x["range"].replace(0, np.nan)
-    )
-
-    x["direction"] = np.where(
-        x["close"] > x["open"], "陽線",
-        np.where(x["close"] < x["open"], "陰線", "同値")
-    )
-
-    x["shape"] = "通常"
-
-    x.loc[x["body_ratio"] <= 0.1, "shape"] = "十字線型"
-
-    x.loc[
-        (x["lower_ratio"] >= 0.6) &
-        (x["upper_ratio"] <= 0.2),
-        "shape"
-    ] = "下ヒゲ長型"
-
-    x.loc[
-        (x["upper_ratio"] >= 0.6) &
-        (x["lower_ratio"] <= 0.2),
-        "shape"
-    ] = "上ヒゲ長型"
-
-    return x
-
-
-# -----------------------------
-# 3. 複数足パターン分析
-# -----------------------------
-
-def detect_patterns(df):
-    patterns = [[] for _ in range(len(df))]
-
-    for i in range(len(df)):
-        row = df.iloc[i]
-
-        if row["shape"] == "十字線型":
-            patterns[i].append("十字線型")
-
-        if row["shape"] == "下ヒゲ長型":
-            patterns[i].append("下ヒゲ長型")
-
-        if row["shape"] == "上ヒゲ長型":
-            patterns[i].append("上ヒゲ長型")
-
-        if i == 0:
-            continue
-
-        prev = df.iloc[i - 1]
-
-        # 包み足型
-        bullish_engulf = (
-            prev["close"] < prev["open"]
-            and row["close"] > row["open"]
-            and row["open"] <= prev["close"]
-            and row["close"] >= prev["open"]
-        )
-
-        bearish_engulf = (
-            prev["close"] > prev["open"]
-            and row["close"] < row["open"]
-            and row["open"] >= prev["close"]
-            and row["close"] <= prev["open"]
-        )
-
-        if bullish_engulf:
-            patterns[i].append("陽線の包み足型")
-
-        if bearish_engulf:
-            patterns[i].append("陰線の包み足型")
-
-        # はらみ足型
-        inside = (
-            row["high"] <= prev["high"]
-            and row["low"] >= prev["low"]
-        )
-
-        if inside:
-            patterns[i].append("はらみ足型")
-
-    df["patterns"] = [
-        "、".join(p) if p else "該当なし"
-        for p in patterns
-    ]
-
-    return df
-
-
-# -----------------------------
-# 4. チャート描画
-# -----------------------------
-
-def draw_chart(df, palette):
-    fig, ax = plt.subplots(figsize=(15, 6))
-
-    for _, row in df.iterrows():
-        o = row["open"]
-        h = row["high"]
-        l = row["low"]
-        c = row["close"]
-        x = row["index"]
+    for _, r in df.iterrows():
+        x = r["index"]
+        o = r["open"]
+        h = r["high"]
+        l = r["low"]
+        c = r["close"]
 
         if c > o:
-            color = palette["up"]
+            color = palette[0]
         elif c < o:
-            color = palette["down"]
+            color = palette[1]
         else:
-            color = palette["neutral"]
+            color = "#888888"
 
-        ax.plot([x, x], [l, h], color=color, linewidth=1.2)
-
-        bottom = min(o, c)
-        height = abs(c - o)
-
-        if height < 0.001:
-            height = 0.001
-
-        rect = Rectangle(
-            (x - 0.3, bottom),
-            0.6,
-            height,
-            facecolor=color,
-            edgecolor=color
+        ax.plot(
+            [x, x], [l, h],
+            color=color,
+            linewidth=1.5
         )
 
-        ax.add_patch(rect)
+        bottom = min(o, c)
+        height = max(abs(c - o), 0.02)
+
+        ax.add_patch(
+            Rectangle(
+                (x - 0.3, bottom),
+                0.6,
+                height,
+                facecolor=color,
+                edgecolor=color
+            )
+        )
 
     ax.set_title("Synthetic Candlestick Chart")
-    ax.set_xlabel("Candle Index")
-    ax.set_ylabel("Synthetic Price")
+    ax.set_xlabel("Index")
+    ax.set_ylabel("Synthetic Value")
     ax.grid(alpha=0.2)
 
-    return fig
+    fig.tight_layout()
+
+    buffer = BytesIO()
+    fig.savefig(
+        buffer,
+        format="png",
+        dpi=150,
+        bbox_inches="tight"
+    )
+    buffer.seek(0)
+
+    return fig, buffer
 
 
-# -----------------------------
-# 5. サイドバー
-# -----------------------------
+# =====================================
+# 3. 一般的な画像処理
+# =====================================
 
-st.sidebar.header("設定")
+def process_image(image, threshold):
+    rgb = np.array(image.convert("RGB"))
+
+    gray = cv2.cvtColor(
+        rgb,
+        cv2.COLOR_RGB2GRAY
+    )
+
+    # 明暗による輪郭抽出
+    blurred = cv2.GaussianBlur(
+        gray,
+        (3, 3),
+        0
+    )
+
+    edges = cv2.Canny(
+        blurred,
+        threshold,
+        threshold * 2
+    )
+
+    # 輪郭の取得
+    contours, _ = cv2.findContours(
+        edges,
+        cv2.RETR_EXTERNAL,
+        cv2.CHAIN_APPROX_SIMPLE
+    )
+
+    result = rgb.copy()
+    records = []
+
+    for i, contour in enumerate(contours):
+        area = cv2.contourArea(contour)
+
+        if area < 8:
+            continue
+
+        x, y, w, h = cv2.boundingRect(contour)
+
+        cv2.rectangle(
+            result,
+            (x, y),
+            (x + w, y + h),
+            (255, 180, 0),
+            2
+        )
+
+        records.append({
+            "ID": i + 1,
+            "X": x,
+            "Y": y,
+            "幅": w,
+            "高さ": h,
+            "面積": round(area, 1),
+            "縦横比": round(h / max(w, 1), 2)
+        })
+
+    return (
+        Image.fromarray(edges),
+        Image.fromarray(result),
+        pd.DataFrame(records)
+    )
+
+
+# =====================================
+# 4. サイドバー
+# =====================================
+
+st.sidebar.header("デモ画像設定")
 
 count = st.sidebar.slider(
-    "ローソク足の本数",
-    30, 300, 100
+    "生成するデータ数",
+    30, 200, 80
 )
 
 seed = st.sidebar.number_input(
-    "データ生成シード",
-    min_value=1,
-    max_value=999999,
-    value=42
+    "乱数シード",
+    1, 999999, 42
 )
 
 volatility = st.sidebar.slider(
-    "架空データの変動幅",
+    "変動幅",
     0.1, 3.0, 1.0
 )
 
 palette_name = st.sidebar.selectbox(
-    "配色",
-    ["赤・青", "緑・赤", "白・黒"]
+    "チャート配色",
+    ["赤・青", "赤・緑", "白・黒"]
 )
 
-if palette_name == "赤・青":
-    palette = {
-        "up": "#E53935",
-        "down": "#1E88E5",
-        "neutral": "#888888"
-    }
-elif palette_name == "緑・赤":
-    palette = {
-        "up": "#16A34A",
-        "down": "#DC2626",
-        "neutral": "#888888"
-    }
-else:
-    palette = {
-        "up": "#FFFFFF",
-        "down": "#555555",
-        "neutral": "#888888"
-    }
+palettes = {
+    "赤・青": ("#E53935", "#1976D2"),
+    "赤・緑": ("#16A34A", "#DC2626"),
+    "白・黒": ("#FFFFFF", "#333333")
+}
 
-# -----------------------------
-# 6. データ生成・分析
-# -----------------------------
+palette = palettes[palette_name]
+
+# =====================================
+# 5. 架空チャート生成
+# =====================================
+
+st.header("① 架空チャート画像の生成")
 
 df = generate_data(
-    n=count,
-    seed=int(seed),
-    volatility=volatility
+    count,
+    int(seed),
+    volatility
 )
 
-df = calculate_features(df)
-df = detect_patterns(df)
+fig, buffer = create_chart(df, palette)
 
-# -----------------------------
-# 7. チャート表示
-# -----------------------------
-
-st.subheader("① チャート")
-
-fig = draw_chart(df, palette)
 st.pyplot(fig)
 plt.close(fig)
 
-# -----------------------------
-# 8. 基本統計
-# -----------------------------
-
-st.subheader("② 基本分析")
-
-bull = int((df["direction"] == "陽線").sum())
-bear = int((df["direction"] == "陰線").sum())
-doji = int((df["shape"] == "十字線型").sum())
-
-c1, c2, c3, c4 = st.columns(4)
-
-c1.metric("陽線数", bull)
-c2.metric("陰線数", bear)
-c3.metric("十字線型", doji)
-c4.metric("平均実体", round(df["body"].mean(), 3))
-
-# -----------------------------
-# 9. 形状分析
-# -----------------------------
-
-st.subheader("③ 形状分析")
-
-shape_counts = df["shape"].value_counts()
-
-st.bar_chart(shape_counts)
-
-# -----------------------------
-# 10. パターン分析
-# -----------------------------
-
-st.subheader("④ パターン検出")
-
-pattern_counts = (
-    df[df["patterns"] != "該当なし"]["patterns"]
-    .value_counts()
+st.download_button(
+    "PNG画像をダウンロード",
+    data=buffer.getvalue(),
+    file_name="synthetic_chart_ver8.png",
+    mime="image/png"
 )
 
-if len(pattern_counts) > 0:
-    st.dataframe(
-        pattern_counts.rename("検出数"),
-        use_container_width=True
-    )
-else:
-    st.info("今回のデータでは対象パターンが見つかりませんでした。")
-
-# -----------------------------
-# 11. 連続性分析
-# -----------------------------
-
-st.subheader("⑤ 連続性分析")
-
-df["same_direction"] = (
-    df["direction"] == df["direction"].shift(1)
-)
-
-same_count = int(df["same_direction"].sum())
-
-st.write(
-    f"前の足と同じ方向だった回数：{same_count}"
-)
-
-st.write(
-    f"連続性の割合：{same_count / max(1, len(df)-1) * 100:.1f}%"
-)
-
-# -----------------------------
-# 12. ヒゲ分析
-# -----------------------------
-
-st.subheader("⑥ ヒゲ分析")
-
-wick_df = df[["upper_wick", "lower_wick"]].copy()
-
-st.line_chart(wick_df)
-
-# -----------------------------
-# 13. 分析レポート
-# -----------------------------
-
-st.subheader("⑦ 分析レポート")
-
-st.write("今回の架空データの特徴")
-
-if df["body"].mean() > df["range"].mean() * 0.5:
-    st.write("- 平均的に実体が値幅の半分以上を占めています。")
-else:
-    st.write("- 平均的に実体は値幅に対して比較的小さめです。")
-
-if df["upper_wick"].mean() > df["lower_wick"].mean():
-    st.write("- 平均上ヒゲ長が平均下ヒゲ長を上回っています。")
-elif df["upper_wick"].mean() < df["lower_wick"].mean():
-    st.write("- 平均下ヒゲ長が平均上ヒゲ長を上回っています。")
-else:
-    st.write("- 平均上下ヒゲ長はほぼ同じです。")
-
-st.write(
-    f"- 検出パターン数："
-    f"{int((df['patterns'] != '該当なし').sum())}"
-)
-
-st.caption(
-    "このレポートは架空データの形状説明です。"
-    "実際の相場予測や売買判断を示すものではありません。"
-)
-
-# -----------------------------
-# 14. 詳細データ
-# -----------------------------
-
-st.subheader("⑧ 全ローソク足データ")
-
-st.dataframe(
-    df,
-    use_container_width=True,
-    height=400
-)
-
-# -----------------------------
-# 15. CSV保存
-# -----------------------------
-
-st.subheader("⑨ データ保存")
-
-csv = df.to_csv(index=False).encode("utf-8-sig")
+csv_data = df.to_csv(
+    index=False
+).encode("utf-8-sig")
 
 st.download_button(
-    label="分析結果をCSVでダウンロード",
-    data=csv,
-    file_name="candle_analysis_ver7.csv",
+    "架空データCSVをダウンロード",
+    data=csv_data,
+    file_name="synthetic_data_ver8.csv",
     mime="text/csv"
 )
 
-# -----------------------------
-# 16. 再現情報
-# -----------------------------
+st.divider()
 
-st.subheader("⑩ 再現情報")
+# =====================================
+# 6. 画像アップロード
+# =====================================
 
-st.write({
-    "version": "7.0",
-    "created_at": datetime.now().isoformat(timespec="seconds"),
-    "seed": int(seed),
-    "candle_count": count,
-    "volatility": volatility,
-    "palette": palette_name
-})
+st.header("② 画像アップロード")
 
-st.success("分析処理が完了しました。")
+uploaded = st.file_uploader(
+    "画像を選択してください",
+    type=["png", "jpg", "jpeg"]
+)
+
+threshold = st.slider(
+    "輪郭検出の感度",
+    10, 150, 50
+)
+
+if uploaded is not None:
+
+    image = Image.open(uploaded).convert("RGB")
+
+    st.subheader("アップロード画像")
+    st.image(
+        image,
+        use_container_width=True
+    )
+
+    # =================================
+    # 7. 画像処理
+    # =================================
+
+    st.header("③ 画像処理")
+
+    edges, overlay, records = process_image(
+        image,
+        threshold
+    )
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        st.write("輪郭検出")
+        st.image(
+            edges,
+            use_container_width=True
+        )
+
+    with col2:
+        st.write("検出位置")
+        st.image(
+            overlay,
+            use_container_width=True
+        )
+
+    # =================================
+    # 8. 結果表示
+    # =================================
+
+    st.header("④ 検出結果")
+
+    a, b, c = st.columns(3)
+
+    a.metric(
+        "検出領域数",
+        len(records)
+    )
+
+    if len(records) > 0:
+        b.metric(
+            "平均幅",
+            round(records["幅"].mean(), 1)
+        )
+
+        c.metric(
+            "平均高さ",
+            round(records["高さ"].mean(), 1)
+        )
+
+        st.dataframe(
+            records,
+            use_container_width=True
+        )
+
+        st.download_button(
+            "検出結果CSVを保存",
+            records.to_csv(
+                index=False
+            ).encode("utf-8-sig"),
+            "image_regions_ver8.csv",
+            "text/csv"
+        )
+
+    else:
+        st.warning(
+            "検出領域がありません。感度を変更してください。"
+        )
+
+    # =================================
+    # 9. 画像情報
+    # =================================
+
+    st.header("⑤ 画像情報")
+
+    st.json({
+        "ファイル名": uploaded.name,
+        "画像幅": image.width,
+        "画像高さ": image.height,
+        "画像形式": uploaded.type,
+        "検出領域数": len(records)
+    })
+
+else:
+    st.info(
+        "まず上で生成した架空チャート画像を"
+        "ダウンロードし、ここにアップロードしてください。"
+    )
+
+st.divider()
+
+st.caption(
+    "本アプリは架空データによる画像処理学習用です。"
+    "輪郭検出は一般的な画像領域の検出であり、"
+    "ローソク足の正確な認識や相場予測を行うものではありません。"
+)
