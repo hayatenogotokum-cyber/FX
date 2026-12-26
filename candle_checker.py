@@ -1,540 +1,442 @@
 
 import streamlit as st
 import numpy as np
-from PIL import Image, ImageOps
 import matplotlib.pyplot as plt
+from PIL import Image
 import io
-import zipfile
-import json
-import hashlib
 
 st.set_page_config(
-    page_title="Pattern Finder Ver.17",
-    page_icon="🔍",
+    page_title="Wave Pattern Analyzer",
+    page_icon="〰️",
     layout="wide"
 )
 
-st.title("🔍 Pattern Finder Ver.17")
-st.caption("サンプル内蔵・画像比較・続きのサンプル表示")
+st.title("〰️ Wave Pattern Analyzer")
+st.caption("波形の山・谷・方向転換を分析する画像比較アプリ")
 
-# =====================================
-# SESSION
-# =====================================
+# ------------------------------------
+# 波形データ生成
+# ------------------------------------
 
-if "patterns" not in st.session_state:
-    st.session_state.patterns = {}
-
-if "custom_loaded" not in st.session_state:
-    st.session_state.custom_loaded = False
-
-
-# =====================================
-# IMAGE GENERATION
-# =====================================
-
-def make_wave(seed, length=24):
+def generate_wave(seed, n=100):
     rng = np.random.default_rng(seed)
+    x = np.linspace(0, 1, n)
 
-    x = np.linspace(0, 1, length)
+    style = seed % 6
 
-    # 架空の波形を生成
-    amplitude = rng.uniform(0.5, 2.0)
-    frequency = rng.uniform(1.0, 3.5)
-    phase = rng.uniform(0, 2 * np.pi)
-    trend = rng.uniform(-0.5, 0.5)
+    if style == 0:
+        y = np.sin(x * 3 * np.pi)
+    elif style == 1:
+        y = np.sin(x * 5 * np.pi) * 0.6 + x
+    elif style == 2:
+        y = -np.abs(np.sin(x * 3 * np.pi)) + 0.5
+    elif style == 3:
+        y = np.cos(x * 3 * np.pi) * 0.7 - x
+    elif style == 4:
+        y = np.sin(x * 2 * np.pi) * 0.4 + np.sin(x * 6 * np.pi) * 0.2
+    else:
+        y = np.sin(x * 4 * np.pi) * 0.5 + 0.2 * np.cos(x * np.pi)
 
-    y = (
-        amplitude * np.sin(
-            frequency * np.pi * x + phase
-        )
-        + trend * x
-        + rng.normal(0, 0.12, length)
+    y += rng.normal(0, 0.035, n)
+    return x, y
+
+
+# ------------------------------------
+# 画像から波形を読み取る
+# ------------------------------------
+
+def extract_wave(image):
+    image = image.convert("RGB")
+    image = image.resize((300, 180))
+
+    arr = np.asarray(image)
+    r, g, b = arr[:,:,0], arr[:,:,1], arr[:,:,2]
+
+    # 色付きの線を検出
+    mask = (
+        (g > r * 1.12) &
+        (g > b * 0.85) &
+        (g > 65)
     )
+
+    values = []
+
+    for col in range(arr.shape[1]):
+        ys = np.where(mask[:, col])[0]
+
+        if len(ys):
+            values.append(
+                float(np.median(ys))
+            )
+        else:
+            values.append(np.nan)
+
+    values = np.array(values)
+
+    valid = np.isfinite(values)
+
+    if valid.sum() < 15:
+        return None
+
+    indices = np.arange(len(values))
+    values = np.interp(
+        indices,
+        indices[valid],
+        values[valid]
+    )
+
+    values = -values
+    values = values - values.mean()
+
+    scale = values.std()
+
+    if scale > 0:
+        values = values / scale
+
+    return values
+
+
+# ------------------------------------
+# 波形の特徴抽出
+# ------------------------------------
+
+def normalize_wave(y):
+    y = np.asarray(y, dtype=float)
+
+    y = np.interp(
+        np.linspace(0, len(y)-1, 100),
+        np.arange(len(y)),
+        y
+    )
+
+    y = y - np.mean(y)
+
+    std = np.std(y)
+
+    if std > 0:
+        y = y / std
 
     return y
 
 
-def make_continuation(seed):
-    rng = np.random.default_rng(seed + 1000)
+def find_turning_points(y):
+    peaks = []
+    valleys = []
 
-    x = np.linspace(0, 1, 24)
+    for i in range(2, len(y)-2):
 
-    amplitude = rng.uniform(0.5, 2.0)
-    frequency = rng.uniform(1.0, 3.5)
-    phase = rng.uniform(0, 2 * np.pi)
-    trend = rng.uniform(-0.5, 0.5)
+        if (
+            y[i] > y[i-1]
+            and y[i] > y[i+1]
+            and y[i] >= y[i-2]
+            and y[i] >= y[i+2]
+        ):
+            peaks.append(i)
 
-    y = (
-        amplitude * np.sin(
-            frequency * np.pi * x + phase
-        )
-        + trend * x
-        + rng.normal(0, 0.12, 24)
-    )
+        if (
+            y[i] < y[i-1]
+            and y[i] < y[i+1]
+            and y[i] <= y[i-2]
+            and y[i] <= y[i+2]
+        ):
+            valleys.append(i)
 
-    return y
-
-
-def draw_wave(values, title):
-    fig, ax = plt.subplots(figsize=(7, 3))
-
-    fig.patch.set_facecolor("#151515")
-    ax.set_facecolor("#151515")
-
-    ax.plot(
-        values,
-        linewidth=2.5,
-        color="#32d6a0"
-    )
-
-    ax.set_title(
-        title,
-        color="white"
-    )
-
-    ax.tick_params(colors="white")
-    ax.grid(alpha=0.2)
-
-    for spine in ax.spines.values():
-        spine.set_color("#666666")
-
-    buf = io.BytesIO()
-
-    fig.savefig(
-        buf,
-        format="png",
-        facecolor=fig.get_facecolor(),
-        bbox_inches="tight",
-        dpi=100
-    )
-
-    plt.close(fig)
-
-    buf.seek(0)
-
-    return Image.open(buf).convert("RGB")
+    return peaks, valleys
 
 
-# =====================================
-# IMAGE COMPARISON
-# =====================================
+def classify_wave(y):
+    y = normalize_wave(y)
 
-def load_image(data):
-    return Image.open(io.BytesIO(data)).convert("RGB")
+    peaks, valleys = find_turning_points(y)
+
+    first = np.mean(y[:15])
+    last = np.mean(y[-15:])
+
+    slope = last - first
+
+    if slope > 0.35:
+        direction = "上昇傾向"
+    elif slope < -0.35:
+        direction = "下降傾向"
+    else:
+        direction = "横ばい傾向"
+
+    reversal = []
+
+    for i in range(1, len(y)-1):
+        before = y[i] - y[i-1]
+        after = y[i+1] - y[i]
+
+        if before < -0.08 and after > 0.08:
+            reversal.append(("谷から上向き", i))
+
+        elif before > 0.08 and after < -0.08:
+            reversal.append(("山から下向き", i))
+
+    return {
+        "direction": direction,
+        "peaks": peaks,
+        "valleys": valleys,
+        "reversals": reversal,
+        "slope": slope
+    }
 
 
-def get_features(image):
-    image = ImageOps.grayscale(image)
-    image = ImageOps.fit(image, (96, 96))
+# ------------------------------------
+# 類似度
+# ------------------------------------
 
-    arr = np.asarray(
-        image,
-        dtype=np.float32
-    ) / 255.0
+def similarity(a, b):
+    a = normalize_wave(a)
+    b = normalize_wave(b)
 
-    arr = arr - arr.mean()
+    # 形状の相関
+    corr = np.corrcoef(a, b)[0, 1]
 
-    norm = np.linalg.norm(arr)
-
-    if norm > 0:
-        arr = arr / norm
-
-    return arr.flatten()
-
-
-def compare_images(a, b):
-    fa = get_features(a)
-    fb = get_features(b)
-
-    distance = np.linalg.norm(fa - fb)
+    if not np.isfinite(corr):
+        corr = 0
 
     return round(
-        float(100 * np.exp(-distance * 1.2)),
-        2
+        max(0, min(100, (corr + 1) * 50)),
+        1
     )
 
 
-def get_id(name, before_data, after_data):
-    raw = (
-        name.encode("utf-8")
-        + before_data
-        + after_data
+# ------------------------------------
+# グラフ表示
+# ------------------------------------
+
+def show_wave(y, title):
+    y = normalize_wave(y)
+
+    result = classify_wave(y)
+
+    fig, ax = plt.subplots(figsize=(10, 3.5))
+
+    ax.plot(
+        y,
+        linewidth=2.2,
+        label="Wave"
     )
 
-    return hashlib.sha256(raw).hexdigest()
-
-
-# =====================================
-# BUILT-IN SAMPLE LIBRARY
-# =====================================
-
-def create_builtin_patterns():
-
-    patterns = {}
-
-    for i in range(20):
-
-        before_values = make_wave(i)
-
-        after_values = make_continuation(i)
-
-        before_image = draw_wave(
-            before_values,
-            f"Synthetic Sample {i + 1}"
+    if result["peaks"]:
+        ax.scatter(
+            result["peaks"],
+            y[result["peaks"]],
+            marker="^",
+            s=70,
+            label="山"
         )
 
-        after_image = draw_wave(
-            after_values,
-            f"Continuation Sample {i + 1}"
+    if result["valleys"]:
+        ax.scatter(
+            result["valleys"],
+            y[result["valleys"]],
+            marker="v",
+            s=70,
+            label="谷"
         )
 
-        before_data = (
-            image_to_bytes(before_image)
+    for name, position in result["reversals"]:
+        ax.axvline(
+            position,
+            linestyle="--",
+            alpha=0.35
         )
 
-        after_data = (
-            image_to_bytes(after_image)
-        )
+    ax.set_title(title)
+    ax.grid(alpha=0.25)
+    ax.legend()
 
-        pid = get_id(
-            f"Sample {i + 1}",
-            before_data,
-            after_data
-        )
+    st.pyplot(fig)
+    plt.close(fig)
 
-        patterns[pid] = {
-            "name": f"内蔵サンプル {i + 1:02d}",
-            "before": before_image,
-            "after": after_image,
-            "before_data": before_data,
-            "after_data": after_data,
+
+# ------------------------------------
+# 内蔵サンプル
+# ------------------------------------
+
+if "samples" not in st.session_state:
+
+    samples = []
+
+    for i in range(24):
+        x, y = generate_wave(i + 1)
+
+        samples.append({
+            "name": f"内蔵波形 {i+1:02d}",
+            "wave": y,
             "builtin": True
-        }
+        })
 
-    return patterns
-
-
-def image_to_bytes(image):
-    buf = io.BytesIO()
-    image.save(buf, format="PNG")
-    return buf.getvalue()
+    st.session_state.samples = samples
 
 
-# =====================================
-# LOAD BUILT-IN PATTERNS
-# =====================================
-
-if "builtin_patterns" not in st.session_state:
-
-    st.session_state.builtin_patterns = (
-        create_builtin_patterns()
-    )
-
-
-if "custom_patterns" not in st.session_state:
-    st.session_state.custom_patterns = {}
-
-
-def all_patterns():
-    result = {}
-
-    result.update(
-        st.session_state.builtin_patterns
-    )
-
-    result.update(
-        st.session_state.custom_patterns
-    )
-
-    return result
-
-
-# =====================================
-# MAIN LIBRARY
-# =====================================
-
-patterns = all_patterns()
+# ------------------------------------
+# 内蔵波形一覧
+# ------------------------------------
 
 st.header("① 内蔵サンプル")
 
-st.write(
-    f"最初から {len(st.session_state.builtin_patterns)} 組を用意しています。"
-)
+with st.expander("24種類のサンプルを見る"):
 
-with st.expander("内蔵サンプル一覧を見る"):
+    for start in range(0, 24, 3):
 
-    cols = st.columns(4)
+        cols = st.columns(3)
 
-    for i, (pid, item) in enumerate(
-        st.session_state.builtin_patterns.items()
-    ):
+        for j, col in enumerate(cols):
 
-        with cols[i % 4]:
+            index = start + j
 
-            st.image(
-                item["before"],
-                caption=item["name"],
-                use_container_width=True
-            )
+            if index >= 24:
+                continue
+
+            with col:
+                item = st.session_state.samples[index]
+
+                st.write(item["name"])
+
+                fig, ax = plt.subplots(figsize=(4, 1.5))
+                ax.plot(item["wave"])
+                ax.grid(alpha=0.2)
+                st.pyplot(fig)
+                plt.close(fig)
 
 
-# =====================================
-# CUSTOM REGISTRATION
-# =====================================
+# ------------------------------------
+# 自作波形追加
+# ------------------------------------
 
 st.divider()
-st.header("② 自分の画像ペアを追加")
+st.header("② 自分の波形を追加")
 
-with st.form("custom_register"):
+with st.form("add_wave"):
 
-    name = st.text_input(
-        "パターン名",
-        placeholder="自分のサンプル01"
+    sample_name = st.text_input(
+        "波形名",
+        placeholder="自作波形01"
     )
 
-    before_file = st.file_uploader(
-        "元画像",
-        type=["png", "jpg", "jpeg"],
-        key="custom_before"
+    upload = st.file_uploader(
+        "波形画像",
+        type=["png", "jpg", "jpeg"]
     )
 
-    after_file = st.file_uploader(
-        "続きの画像",
-        type=["png", "jpg", "jpeg"],
-        key="custom_after"
-    )
+    submitted = st.form_submit_button("追加")
 
-    submit = st.form_submit_button(
-        "画像ペアを追加"
-    )
+    if submitted:
 
-    if submit:
+        if sample_name.strip() and upload:
 
-        if name.strip() and before_file and after_file:
+            image = Image.open(upload)
+            wave = extract_wave(image)
 
-            before_data = before_file.getvalue()
-            after_data = after_file.getvalue()
+            if wave is None:
+                st.error(
+                    "波形を読み取れませんでした。緑色の線がはっきり見える画像を使ってください。"
+                )
+            else:
+                st.session_state.samples.append({
+                    "name": sample_name.strip(),
+                    "wave": wave,
+                    "builtin": False
+                })
 
-            pid = get_id(
-                name,
-                before_data,
-                after_data
-            )
-
-            st.session_state.custom_patterns[pid] = {
-                "name": name.strip(),
-                "before": load_image(before_data),
-                "after": load_image(after_data),
-                "before_data": before_data,
-                "after_data": after_data,
-                "builtin": False
-            }
-
-            st.success("画像ペアを追加しました。")
+                st.success("追加しました。")
+                st.rerun()
 
         else:
-            st.warning(
-                "名前・元画像・続きの画像を入力してください。"
-            )
+            st.warning("名前と画像を入力してください。")
 
 
-# =====================================
-# CUSTOM LIST
-# =====================================
+# ------------------------------------
+# 検索・分析
+# ------------------------------------
 
 st.divider()
-st.header("③ 自分で登録した画像")
-
-custom = st.session_state.custom_patterns
-
-st.metric("追加画像ペア数", len(custom))
-
-for pid, item in list(custom.items()):
-
-    with st.expander(item["name"]):
-
-        col1, col2 = st.columns(2)
-
-        with col1:
-            st.image(
-                item["before"],
-                caption="元画像",
-                use_container_width=True
-            )
-
-        with col2:
-            st.image(
-                item["after"],
-                caption="続き",
-                use_container_width=True
-            )
-
-        if st.button(
-            "削除",
-            key=f"remove_{pid}"
-        ):
-            del st.session_state.custom_patterns[pid]
-            st.rerun()
-
-
-# =====================================
-# BACKUP
-# =====================================
-
-st.divider()
-st.header("④ 自分の登録画像を保存")
-
-if custom:
-
-    buffer = io.BytesIO()
-    manifest = []
-
-    with zipfile.ZipFile(
-        buffer,
-        "w",
-        zipfile.ZIP_DEFLATED
-    ) as archive:
-
-        for i, (pid, item) in enumerate(custom.items()):
-
-            before_path = f"images/{i}_before.png"
-            after_path = f"images/{i}_after.png"
-
-            archive.writestr(
-                before_path,
-                item["before_data"]
-            )
-
-            archive.writestr(
-                after_path,
-                item["after_data"]
-            )
-
-            manifest.append({
-                "id": pid,
-                "name": item["name"],
-                "before_file": before_path,
-                "after_file": after_path
-            })
-
-        archive.writestr(
-            "patterns.json",
-            json.dumps(
-                manifest,
-                ensure_ascii=False,
-                indent=2
-            )
-        )
-
-    st.download_button(
-        "📦 自分の画像ペアをZIP保存",
-        data=buffer.getvalue(),
-        file_name="custom_patterns.zip",
-        mime="application/zip"
-    )
-
-
-# =====================================
-# RESTORE
-# =====================================
-
-st.header("⑤ 保存した画像を復元")
-
-restore_file = st.file_uploader(
-    "以前保存したZIPを選択",
-    type=["zip"],
-    key="restore_file"
-)
-
-if restore_file is not None:
-
-    if st.button("ZIPを復元"):
-
-        try:
-
-            count = 0
-
-            with zipfile.ZipFile(restore_file) as archive:
-
-                manifest = json.loads(
-                    archive.read("patterns.json")
-                )
-
-                for item in manifest:
-
-                    before_data = archive.read(
-                        item["before_file"]
-                    )
-
-                    after_data = archive.read(
-                        item["after_file"]
-                    )
-
-                    pid = item["id"]
-
-                    st.session_state.custom_patterns[pid] = {
-                        "name": item["name"],
-                        "before": load_image(before_data),
-                        "after": load_image(after_data),
-                        "before_data": before_data,
-                        "after_data": after_data,
-                        "builtin": False
-                    }
-
-                    count += 1
-
-            st.success(f"{count}組を復元しました。")
-            st.rerun()
-
-        except Exception as e:
-            st.error(f"復元エラー: {e}")
-
-
-# =====================================
-# SEARCH
-# =====================================
-
-st.divider()
-st.header("⑥ 画像をアップロードして自動検索")
+st.header("③ 波形を分析")
 
 query_file = st.file_uploader(
-    "検索画像をアップロード",
+    "分析したい波形画像",
     type=["png", "jpg", "jpeg"],
-    key="query_file"
+    key="query"
 )
 
-if query_file is not None:
+if query_file:
 
-    query_data = query_file.getvalue()
+    image = Image.open(query_file)
+    query_wave = extract_wave(image)
 
-    query_hash = hashlib.sha256(
-        query_data
-    ).hexdigest()
+    if query_wave is None:
 
-    query_image = load_image(query_data)
+        st.error(
+            "波形を検出できませんでした。緑色の線がはっきり見える画像を使ってください。"
+        )
 
-    st.image(
-        query_image,
-        caption="検索画像",
-        width=450
-    )
+    else:
 
-    with st.spinner("内蔵サンプルと比較中..."):
+        query_wave = normalize_wave(query_wave)
+
+        st.subheader("読み取った波形")
+
+        show_wave(
+            query_wave,
+            "アップロード画像から読み取った波形"
+        )
+
+        analysis = classify_wave(query_wave)
+
+        st.subheader("④ 波形の特徴")
+
+        c1, c2, c3 = st.columns(3)
+
+        c1.metric(
+            "全体の方向",
+            analysis["direction"]
+        )
+
+        c2.metric(
+            "山の数",
+            len(analysis["peaks"])
+        )
+
+        c3.metric(
+            "谷の数",
+            len(analysis["valleys"])
+        )
+
+        st.write("### 検出した方向転換")
+
+        if analysis["reversals"]:
+
+            for name, position in analysis["reversals"]:
+                st.write(
+                    f"- {name}：全体の約{position}%地点"
+                )
+
+        else:
+            st.write("明確な方向転換は検出されませんでした。")
+
+        # --------------------------------
+        # 類似波形
+        # --------------------------------
+
+        st.divider()
+        st.header("⑤ 形が近い波形 TOP3")
 
         results = []
 
-        for pid, item in patterns.items():
+        for item in st.session_state.samples:
 
-            score = compare_images(
-                query_image,
-                item["before"]
+            score = similarity(
+                query_wave,
+                item["wave"]
             )
 
             results.append({
                 "name": item["name"],
-                "score": score,
-                "before": item["before"],
-                "after": item["after"]
+                "wave": item["wave"],
+                "score": score
             })
 
         results.sort(
@@ -542,59 +444,36 @@ if query_file is not None:
             reverse=True
         )
 
-    st.success("比較が完了しました。")
+        for rank, item in enumerate(results[:3], 1):
 
-    # =================================
-    # TOP 3
-    # =================================
-
-    st.header("⑦ 類似パターン TOP3")
-
-    for rank, result in enumerate(
-        results[:3],
-        start=1
-    ):
-
-        st.subheader(
-            f"{rank}位：{result['name']}"
-        )
-
-        st.metric(
-            "画像の類似度（参考値）",
-            f"{result['score']}%"
-        )
-
-        col1, col2 = st.columns(2)
-
-        with col1:
-            st.image(
-                query_image,
-                caption="検索画像",
-                use_container_width=True
+            st.subheader(
+                f"{rank}位：{item['name']}"
             )
 
-        with col2:
-            st.image(
-                result["before"],
-                caption="似ている登録画像",
-                use_container_width=True
+            st.metric(
+                "形状の類似度",
+                f"{item['score']}%"
             )
 
-        st.markdown("### 登録されている続き")
+            show_wave(
+                item["wave"],
+                item["name"]
+            )
 
-        st.image(
-            result["after"],
-            caption="続きのサンプル画像",
-            use_container_width=True
-        )
+            features = classify_wave(
+                item["wave"]
+            )
 
-        st.divider()
+            st.write(
+                f"方向：{features['direction']}"
+            )
 
+            st.write(
+                f"山：{len(features['peaks'])}個 / 谷：{len(features['valleys'])}個"
+            )
 
-# =====================================
-# FOOTER
-# =====================================
+st.divider()
 
 st.caption(
-    "Ver.17 | Built-in Pattern Library"
+    "Wave Pattern Analyzer | Synthetic waveform demo"
 )
