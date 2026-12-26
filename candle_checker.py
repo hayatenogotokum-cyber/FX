@@ -1,479 +1,526 @@
 
 import streamlit as st
+import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
-from PIL import Image
+from matplotlib.patches import Rectangle
 import io
 
 st.set_page_config(
-    page_title="Wave Pattern Analyzer",
-    page_icon="〰️",
+    page_title="Candle Pattern Lab",
+    page_icon="🕯️",
     layout="wide"
 )
 
-st.title("〰️ Wave Pattern Analyzer")
-st.caption("波形の山・谷・方向転換を分析する画像比較アプリ")
+st.title("🕯️ Candle Pattern Lab")
+st.caption("架空ローソク足の形状・ヒゲ・山谷・値動きの切り替わりを観察")
 
-# ------------------------------------
-# 波形データ生成
-# ------------------------------------
+# =====================================
+# 設定
+# =====================================
 
-def generate_wave(seed, n=100):
+st.sidebar.header("チャート設定")
+
+selected = st.sidebar.selectbox(
+    "内蔵チャート",
+    [f"サンプル {i:02d}" for i in range(1, 25)]
+)
+
+candle_count = st.sidebar.slider(
+    "ローソク足の本数",
+    30, 120, 70, 10
+)
+
+# =====================================
+# 架空OHLCデータ生成
+# =====================================
+
+def generate_data(seed, n=100):
+
     rng = np.random.default_rng(seed)
-    x = np.linspace(0, 1, n)
 
-    style = seed % 6
+    styles = [
+        "上昇",
+        "下降",
+        "横ばい",
+        "上下動",
+        "緩やかな上昇",
+        "緩やかな下降"
+    ]
 
-    if style == 0:
-        y = np.sin(x * 3 * np.pi)
-    elif style == 1:
-        y = np.sin(x * 5 * np.pi) * 0.6 + x
-    elif style == 2:
-        y = -np.abs(np.sin(x * 3 * np.pi)) + 0.5
-    elif style == 3:
-        y = np.cos(x * 3 * np.pi) * 0.7 - x
-    elif style == 4:
-        y = np.sin(x * 2 * np.pi) * 0.4 + np.sin(x * 6 * np.pi) * 0.2
+    style = styles[seed % len(styles)]
+
+    if style == "上昇":
+        drift = 0.22
+    elif style == "下降":
+        drift = -0.22
+    elif style == "横ばい":
+        drift = 0
+    elif style == "上下動":
+        drift = 0
+    elif style == "緩やかな上昇":
+        drift = 0.08
     else:
-        y = np.sin(x * 4 * np.pi) * 0.5 + 0.2 * np.cos(x * np.pi)
+        drift = -0.08
 
-    y += rng.normal(0, 0.035, n)
-    return x, y
+    close = [100.0]
 
+    for i in range(1, n):
 
-# ------------------------------------
-# 画像から波形を読み取る
-# ------------------------------------
+        noise = rng.normal(0, 0.65)
 
-def extract_wave(image):
-    image = image.convert("RGB")
-    image = image.resize((300, 180))
+        if style == "上下動":
+            noise += np.sin(i / 5) * 0.35
 
-    arr = np.asarray(image)
-    r, g, b = arr[:,:,0], arr[:,:,1], arr[:,:,2]
+        close.append(
+            close[-1] + drift + noise
+        )
 
-    # 色付きの線を検出
-    mask = (
-        (g > r * 1.12) &
-        (g > b * 0.85) &
-        (g > 65)
-    )
+    close = np.array(close)
 
-    values = []
+    open_price = np.empty(n)
+    high = np.empty(n)
+    low = np.empty(n)
 
-    for col in range(arr.shape[1]):
-        ys = np.where(mask[:, col])[0]
+    open_price[0] = close[0] - rng.normal(0, 0.3)
 
-        if len(ys):
-            values.append(
-                float(np.median(ys))
-            )
-        else:
-            values.append(np.nan)
+    for i in range(1, n):
+        open_price[i] = close[i-1]
 
-    values = np.array(values)
+    for i in range(n):
 
-    valid = np.isfinite(values)
+        upper = rng.uniform(0.1, 0.9)
+        lower = rng.uniform(0.1, 0.9)
 
-    if valid.sum() < 15:
-        return None
+        high[i] = (
+            max(open_price[i], close[i]) + upper
+        )
 
-    indices = np.arange(len(values))
-    values = np.interp(
-        indices,
-        indices[valid],
-        values[valid]
-    )
+        low[i] = (
+            min(open_price[i], close[i]) - lower
+        )
 
-    values = -values
-    values = values - values.mean()
+    df = pd.DataFrame({
+        "Open": open_price,
+        "High": high,
+        "Low": low,
+        "Close": close
+    })
 
-    scale = values.std()
-
-    if scale > 0:
-        values = values / scale
-
-    return values
+    return df, style
 
 
-# ------------------------------------
-# 波形の特徴抽出
-# ------------------------------------
+# =====================================
+# 山谷検出
+# =====================================
 
-def normalize_wave(y):
-    y = np.asarray(y, dtype=float)
+def find_extremes(values, window=3):
 
-    y = np.interp(
-        np.linspace(0, len(y)-1, 100),
-        np.arange(len(y)),
-        y
-    )
-
-    y = y - np.mean(y)
-
-    std = np.std(y)
-
-    if std > 0:
-        y = y / std
-
-    return y
-
-
-def find_turning_points(y):
     peaks = []
     valleys = []
 
-    for i in range(2, len(y)-2):
+    for i in range(window, len(values)-window):
 
-        if (
-            y[i] > y[i-1]
-            and y[i] > y[i+1]
-            and y[i] >= y[i-2]
-            and y[i] >= y[i+2]
-        ):
+        section = values[
+            i-window:i+window+1
+        ]
+
+        if values[i] == np.max(section):
             peaks.append(i)
 
-        if (
-            y[i] < y[i-1]
-            and y[i] < y[i+1]
-            and y[i] <= y[i-2]
-            and y[i] <= y[i+2]
-        ):
+        if values[i] == np.min(section):
             valleys.append(i)
 
     return peaks, valleys
 
 
-def classify_wave(y):
-    y = normalize_wave(y)
+# =====================================
+# ローソク足特徴
+# =====================================
 
-    peaks, valleys = find_turning_points(y)
+def candle_features(df):
 
-    first = np.mean(y[:15])
-    last = np.mean(y[-15:])
+    result = []
 
-    slope = last - first
+    for i, row in df.iterrows():
 
-    if slope > 0.35:
-        direction = "上昇傾向"
-    elif slope < -0.35:
-        direction = "下降傾向"
-    else:
-        direction = "横ばい傾向"
+        body = abs(
+            row["Close"] - row["Open"]
+        )
 
-    reversal = []
+        upper = (
+            row["High"] -
+            max(row["Open"], row["Close"])
+        )
 
-    for i in range(1, len(y)-1):
-        before = y[i] - y[i-1]
-        after = y[i+1] - y[i]
+        lower = (
+            min(row["Open"], row["Close"]) -
+            row["Low"]
+        )
 
-        if before < -0.08 and after > 0.08:
-            reversal.append(("谷から上向き", i))
+        total = row["High"] - row["Low"]
 
-        elif before > 0.08 and after < -0.08:
-            reversal.append(("山から下向き", i))
+        if row["Close"] > row["Open"]:
+            direction = "陽線"
+        elif row["Close"] < row["Open"]:
+            direction = "陰線"
+        else:
+            direction = "同値"
 
-    return {
-        "direction": direction,
-        "peaks": peaks,
-        "valleys": valleys,
-        "reversals": reversal,
-        "slope": slope
-    }
+        if total > 0:
+            upper_ratio = upper / total
+            lower_ratio = lower / total
+            body_ratio = body / total
+        else:
+            upper_ratio = 0
+            lower_ratio = 0
+            body_ratio = 0
+
+        result.append({
+            "番号": i + 1,
+            "方向": direction,
+            "実体": body,
+            "上ヒゲ": upper,
+            "下ヒゲ": lower,
+            "上ヒゲ比率": upper_ratio,
+            "下ヒゲ比率": lower_ratio,
+            "実体比率": body_ratio
+        })
+
+    return pd.DataFrame(result)
 
 
-# ------------------------------------
-# 類似度
-# ------------------------------------
+# =====================================
+# 連続本数
+# =====================================
 
-def similarity(a, b):
-    a = normalize_wave(a)
-    b = normalize_wave(b)
+def count_streaks(df):
 
-    # 形状の相関
-    corr = np.corrcoef(a, b)[0, 1]
-
-    if not np.isfinite(corr):
-        corr = 0
-
-    return round(
-        max(0, min(100, (corr + 1) * 50)),
-        1
+    directions = np.where(
+        df["Close"] > df["Open"],
+        "陽線",
+        np.where(
+            df["Close"] < df["Open"],
+            "陰線",
+            "同値"
+        )
     )
 
+    max_up = 0
+    max_down = 0
+    current = 0
+    previous = None
 
-# ------------------------------------
-# グラフ表示
-# ------------------------------------
+    for direction in directions:
 
-def show_wave(y, title):
-    y = normalize_wave(y)
+        if direction == previous:
+            current += 1
+        else:
+            current = 1
+            previous = direction
 
-    result = classify_wave(y)
+        if direction == "陽線":
+            max_up = max(max_up, current)
 
-    fig, ax = plt.subplots(figsize=(10, 3.5))
+        elif direction == "陰線":
+            max_down = max(max_down, current)
 
-    ax.plot(
-        y,
-        linewidth=2.2,
-        label="Wave"
+    return max_up, max_down
+
+
+# =====================================
+# ローソク足描画
+# =====================================
+
+def draw_candles(df, title):
+
+    fig, ax = plt.subplots(figsize=(13, 5))
+
+    for i, row in df.iterrows():
+
+        o = row["Open"]
+        h = row["High"]
+        l = row["Low"]
+        c = row["Close"]
+
+        if c >= o:
+            color = "#e74c3c"
+        else:
+            color = "#16a085"
+
+        # ヒゲ
+        ax.plot(
+            [i, i],
+            [l, h],
+            color=color,
+            linewidth=1.2
+        )
+
+        # 実体
+        bottom = min(o, c)
+        height = max(abs(c-o), 0.025)
+
+        rect = Rectangle(
+            (i-0.3, bottom),
+            0.6,
+            height,
+            facecolor=color,
+            edgecolor=color,
+            linewidth=0.8
+        )
+
+        ax.add_patch(rect)
+
+    # 山谷
+    peaks, valleys = find_extremes(
+        df["Close"].values,
+        window=3
     )
 
-    if result["peaks"]:
-        ax.scatter(
-            result["peaks"],
-            y[result["peaks"]],
-            marker="^",
-            s=70,
-            label="山"
-        )
+    ax.scatter(
+        peaks,
+        df["High"].iloc[peaks],
+        marker="^",
+        color="#f39c12",
+        s=65,
+        label="山"
+    )
 
-    if result["valleys"]:
-        ax.scatter(
-            result["valleys"],
-            y[result["valleys"]],
-            marker="v",
-            s=70,
-            label="谷"
-        )
-
-    for name, position in result["reversals"]:
-        ax.axvline(
-            position,
-            linestyle="--",
-            alpha=0.35
-        )
+    ax.scatter(
+        valleys,
+        df["Low"].iloc[valleys],
+        marker="v",
+        color="#3498db",
+        s=65,
+        label="谷"
+    )
 
     ax.set_title(title)
-    ax.grid(alpha=0.25)
+    ax.grid(alpha=0.2)
     ax.legend()
+
+    ax.set_xlim(-1, len(df))
+    ax.set_xlabel("ローソク足番号")
+    ax.set_ylabel("架空価格")
 
     st.pyplot(fig)
     plt.close(fig)
 
-
-# ------------------------------------
-# 内蔵サンプル
-# ------------------------------------
-
-if "samples" not in st.session_state:
-
-    samples = []
-
-    for i in range(24):
-        x, y = generate_wave(i + 1)
-
-        samples.append({
-            "name": f"内蔵波形 {i+1:02d}",
-            "wave": y,
-            "builtin": True
-        })
-
-    st.session_state.samples = samples
+    return peaks, valleys
 
 
-# ------------------------------------
-# 内蔵波形一覧
-# ------------------------------------
+# =====================================
+# チャート生成
+# =====================================
 
-st.header("① 内蔵サンプル")
+seed = int(selected.split()[-1])
 
-with st.expander("24種類のサンプルを見る"):
-
-    for start in range(0, 24, 3):
-
-        cols = st.columns(3)
-
-        for j, col in enumerate(cols):
-
-            index = start + j
-
-            if index >= 24:
-                continue
-
-            with col:
-                item = st.session_state.samples[index]
-
-                st.write(item["name"])
-
-                fig, ax = plt.subplots(figsize=(4, 1.5))
-                ax.plot(item["wave"])
-                ax.grid(alpha=0.2)
-                st.pyplot(fig)
-                plt.close(fig)
-
-
-# ------------------------------------
-# 自作波形追加
-# ------------------------------------
-
-st.divider()
-st.header("② 自分の波形を追加")
-
-with st.form("add_wave"):
-
-    sample_name = st.text_input(
-        "波形名",
-        placeholder="自作波形01"
-    )
-
-    upload = st.file_uploader(
-        "波形画像",
-        type=["png", "jpg", "jpeg"]
-    )
-
-    submitted = st.form_submit_button("追加")
-
-    if submitted:
-
-        if sample_name.strip() and upload:
-
-            image = Image.open(upload)
-            wave = extract_wave(image)
-
-            if wave is None:
-                st.error(
-                    "波形を読み取れませんでした。緑色の線がはっきり見える画像を使ってください。"
-                )
-            else:
-                st.session_state.samples.append({
-                    "name": sample_name.strip(),
-                    "wave": wave,
-                    "builtin": False
-                })
-
-                st.success("追加しました。")
-                st.rerun()
-
-        else:
-            st.warning("名前と画像を入力してください。")
-
-
-# ------------------------------------
-# 検索・分析
-# ------------------------------------
-
-st.divider()
-st.header("③ 波形を分析")
-
-query_file = st.file_uploader(
-    "分析したい波形画像",
-    type=["png", "jpg", "jpeg"],
-    key="query"
+df, style = generate_data(
+    seed,
+    candle_count
 )
 
-if query_file:
+features = candle_features(df)
 
-    image = Image.open(query_file)
-    query_wave = extract_wave(image)
+peaks, valleys = find_extremes(
+    df["Close"].values
+)
 
-    if query_wave is None:
+# =====================================
+# メイン表示
+# =====================================
 
-        st.error(
-            "波形を検出できませんでした。緑色の線がはっきり見える画像を使ってください。"
-        )
+st.header("① ローソク足チャート")
 
-    else:
+st.write(
+    f"サンプル：{selected} / 生成タイプ：{style}"
+)
 
-        query_wave = normalize_wave(query_wave)
+draw_candles(
+    df,
+    f"{selected} - Synthetic Candlestick Chart"
+)
 
-        st.subheader("読み取った波形")
+# =====================================
+# 基本統計
+# =====================================
 
-        show_wave(
-            query_wave,
-            "アップロード画像から読み取った波形"
-        )
+st.header("② ローソク足の基本情報")
 
-        analysis = classify_wave(query_wave)
+bullish = int(
+    (df["Close"] > df["Open"]).sum()
+)
 
-        st.subheader("④ 波形の特徴")
+bearish = int(
+    (df["Close"] < df["Open"]).sum()
+)
 
-        c1, c2, c3 = st.columns(3)
+doji = candle_count - bullish - bearish
 
-        c1.metric(
-            "全体の方向",
-            analysis["direction"]
-        )
+c1, c2, c3 = st.columns(3)
 
-        c2.metric(
-            "山の数",
-            len(analysis["peaks"])
-        )
+c1.metric("陽線", bullish)
+c2.metric("陰線", bearish)
+c3.metric("同値", doji)
 
-        c3.metric(
-            "谷の数",
-            len(analysis["valleys"])
-        )
+# =====================================
+# ヒゲ分析
+# =====================================
 
-        st.write("### 検出した方向転換")
+st.header("③ ヒゲ・実体の分析")
 
-        if analysis["reversals"]:
+long_upper = features[
+    features["上ヒゲ比率"] >= 0.55
+]
 
-            for name, position in analysis["reversals"]:
-                st.write(
-                    f"- {name}：全体の約{position}%地点"
-                )
+long_lower = features[
+    features["下ヒゲ比率"] >= 0.55
+]
 
-        else:
-            st.write("明確な方向転換は検出されませんでした。")
+small_body = features[
+    features["実体比率"] <= 0.15
+]
 
-        # --------------------------------
-        # 類似波形
-        # --------------------------------
+a, b, c = st.columns(3)
 
-        st.divider()
-        st.header("⑤ 形が近い波形 TOP3")
+a.metric(
+    "上ヒゲが長い足",
+    len(long_upper)
+)
 
-        results = []
+b.metric(
+    "下ヒゲが長い足",
+    len(long_lower)
+)
 
-        for item in st.session_state.samples:
+c.metric(
+    "実体が小さい足",
+    len(small_body)
+)
 
-            score = similarity(
-                query_wave,
-                item["wave"]
-            )
+st.write("上ヒゲが長いローソク足")
+st.dataframe(
+    long_upper[["番号", "方向", "上ヒゲ", "実体"]],
+    use_container_width=True
+)
 
-            results.append({
-                "name": item["name"],
-                "wave": item["wave"],
-                "score": score
-            })
+st.write("下ヒゲが長いローソク足")
+st.dataframe(
+    long_lower[["番号", "方向", "下ヒゲ", "実体"]],
+    use_container_width=True
+)
 
-        results.sort(
-            key=lambda x: x["score"],
-            reverse=True
-        )
+# =====================================
+# 山谷
+# =====================================
 
-        for rank, item in enumerate(results[:3], 1):
+st.header("④ 山と谷の位置")
 
-            st.subheader(
-                f"{rank}位：{item['name']}"
-            )
+c1, c2 = st.columns(2)
 
-            st.metric(
-                "形状の類似度",
-                f"{item['score']}%"
-            )
+with c1:
+    st.metric("山の数", len(peaks))
+    st.write(
+        [int(x+1) for x in peaks]
+    )
 
-            show_wave(
-                item["wave"],
-                item["name"]
-            )
+with c2:
+    st.metric("谷の数", len(valleys))
+    st.write(
+        [int(x+1) for x in valleys]
+    )
 
-            features = classify_wave(
-                item["wave"]
-            )
+# =====================================
+# 方向の切り替わり
+# =====================================
 
-            st.write(
-                f"方向：{features['direction']}"
-            )
+st.header("⑤ 値動きの方向の切り替わり")
 
-            st.write(
-                f"山：{len(features['peaks'])}個 / 谷：{len(features['valleys'])}個"
-            )
+close = df["Close"].values
+
+changes = []
+
+for i in range(3, len(close)-3):
+
+    before = close[i] - close[i-3]
+    after = close[i+3] - close[i]
+
+    if before < 0 and after > 0:
+
+        changes.append({
+            "番号": i+1,
+            "形状": "下降後に上昇へ変化"
+        })
+
+    elif before > 0 and after < 0:
+
+        changes.append({
+            "番号": i+1,
+            "形状": "上昇後に下降へ変化"
+        })
+
+if changes:
+
+    st.dataframe(
+        pd.DataFrame(changes),
+        use_container_width=True
+    )
+
+else:
+    st.info("このチャートでは明確な切り替わり候補はありません。")
+
+# =====================================
+# 連続本数
+# =====================================
+
+st.header("⑥ 陽線・陰線の連続")
+
+max_up, max_down = count_streaks(df)
+
+c1, c2 = st.columns(2)
+
+c1.metric(
+    "陽線の最大連続",
+    f"{max_up}本"
+)
+
+c2.metric(
+    "陰線の最大連続",
+    f"{max_down}本"
+)
+
+# =====================================
+# 詳細データ
+# =====================================
+
+st.header("⑦ OHLCデータ")
+
+display_df = df.copy()
+display_df.index = np.arange(1, len(df)+1)
+display_df.index.name = "番号"
+
+st.dataframe(
+    display_df.round(3),
+    use_container_width=True
+)
+
+# =====================================
+# CSV出力
+# =====================================
+
+csv = df.to_csv(
+    index=False
+).encode("utf-8-sig")
+
+st.download_button(
+    "📥 OHLCデータをCSV保存",
+    data=csv,
+    file_name=f"{selected}_ohlc.csv",
+    mime="text/csv"
+)
 
 st.divider()
 
 st.caption(
-    "Wave Pattern Analyzer | Synthetic waveform demo"
+    "Candle Pattern Lab | 架空データ専用の形状観察ツール"
 )
