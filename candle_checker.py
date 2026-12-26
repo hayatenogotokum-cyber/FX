@@ -1,293 +1,431 @@
 
 import streamlit as st
-import numpy as np
 import pandas as pd
-import cv2
-from PIL import Image
+import numpy as np
 import matplotlib.pyplot as plt
+from matplotlib.patches import Rectangle
+from datetime import datetime
 
 st.set_page_config(
-    page_title="Candle Image Lab Ver.3",
+    page_title="Candle Analysis AI Ver.7",
     page_icon="📊",
     layout="wide"
 )
 
-st.title("📊 Candle Image Lab Ver.3")
-st.caption("画像認識・形状分類の学習アプリ")
+st.title("Candle Analysis AI Ver.7")
+st.caption("Synthetic Candlestick Analysis & Pattern Learning Lab")
 
-st.info(
-    "架空チャートや練習用画像を対象とした画像認識アプリです。"
-    "実際の相場予測や売買判断には使用しません。"
-)
+# -----------------------------
+# 1. データ生成
+# -----------------------------
 
-# -------------------------
-# 画像アップロード
-# -------------------------
+def generate_data(n=100, seed=42, volatility=1.0):
+    rng = np.random.default_rng(seed)
+    close = [100.0]
 
-st.header("1. 画像アップロード")
+    for i in range(1, n + 1):
+        change = rng.normal(0, volatility)
+        close.append(max(1, close[-1] + change))
 
-uploaded = st.file_uploader(
-    "練習用ローソク足画像を選択",
-    type=["png", "jpg", "jpeg"]
-)
+    rows = []
 
-def analyze_image(image):
-    rgb = np.array(image.convert("RGB"))
-    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    for i in range(1, len(close)):
+        o = close[i - 1]
+        c = close[i]
+        spread = abs(rng.normal(0.5, 0.3)) + 0.1
+        h = max(o, c) + spread * rng.uniform(0.3, 1.5)
+        l = min(o, c) - spread * rng.uniform(0.3, 1.5)
 
-    # 赤色領域
-    red1 = cv2.inRange(
-        hsv,
-        np.array([0, 60, 50]),
-        np.array([12, 255, 255])
-    )
-
-    red2 = cv2.inRange(
-        hsv,
-        np.array([168, 60, 50]),
-        np.array([180, 255, 255])
-    )
-
-    red_mask = cv2.bitwise_or(red1, red2)
-
-    # 緑色領域
-    green_mask = cv2.inRange(
-        hsv,
-        np.array([35, 40, 40]),
-        np.array([90, 255, 255])
-    )
-
-    combined = cv2.bitwise_or(
-        red_mask,
-        green_mask
-    )
-
-    # ノイズ除去
-    kernel = np.ones((3, 3), np.uint8)
-
-    combined = cv2.morphologyEx(
-        combined,
-        cv2.MORPH_OPEN,
-        kernel
-    )
-
-    # 連結成分
-    count, labels, stats, centroids = (
-        cv2.connectedComponentsWithStats(
-            combined,
-            connectivity=8
-        )
-    )
-
-    objects = []
-
-    for i in range(1, count):
-        x, y, w, h, area = stats[i]
-
-        if area < 8:
-            continue
-
-        if h < 3:
-            continue
-
-        region = labels[y:y+h, x:x+w] == i
-
-        red_pixels = np.count_nonzero(
-            red_mask[y:y+h, x:x+w][region]
-        )
-
-        green_pixels = np.count_nonzero(
-            green_mask[y:y+h, x:x+w][region]
-        )
-
-        color = (
-            "赤"
-            if red_pixels >= green_pixels
-            else "緑"
-        )
-
-        ratio = w / max(h, 1)
-
-        if ratio > 2:
-            shape = "横長領域"
-        elif ratio < 0.25:
-            shape = "縦長領域"
-        else:
-            shape = "中間形状"
-
-        objects.append({
-            "X座標": int(x),
-            "Y座標": int(y),
-            "幅": int(w),
-            "高さ": int(h),
-            "画素数": int(area),
-            "色": color,
-            "形状": shape,
-            "幅高さ比": round(ratio, 3)
+        rows.append({
+            "index": i,
+            "open": o,
+            "high": h,
+            "low": l,
+            "close": c
         })
 
-    return rgb, red_mask, green_mask, objects
+    return pd.DataFrame(rows)
 
 
-# -------------------------
-# 画像分析
-# -------------------------
+# -----------------------------
+# 2. ローソク足の特徴量
+# -----------------------------
 
-if uploaded is not None:
+def calculate_features(df):
+    x = df.copy()
 
-    try:
-        image = Image.open(uploaded).convert("RGB")
+    x["body"] = abs(x["close"] - x["open"])
+    x["range"] = x["high"] - x["low"]
 
-        st.header("2. 読み込んだ画像")
+    x["upper_wick"] = (
+        x["high"] - x[["open", "close"]].max(axis=1)
+    )
 
-        st.image(
-            image,
-            caption="アップロード画像",
-            use_container_width=True
+    x["lower_wick"] = (
+        x[["open", "close"]].min(axis=1) - x["low"]
+    )
+
+    x["body_ratio"] = (
+        x["body"] / x["range"].replace(0, np.nan)
+    )
+
+    x["upper_ratio"] = (
+        x["upper_wick"] / x["range"].replace(0, np.nan)
+    )
+
+    x["lower_ratio"] = (
+        x["lower_wick"] / x["range"].replace(0, np.nan)
+    )
+
+    x["direction"] = np.where(
+        x["close"] > x["open"], "陽線",
+        np.where(x["close"] < x["open"], "陰線", "同値")
+    )
+
+    x["shape"] = "通常"
+
+    x.loc[x["body_ratio"] <= 0.1, "shape"] = "十字線型"
+
+    x.loc[
+        (x["lower_ratio"] >= 0.6) &
+        (x["upper_ratio"] <= 0.2),
+        "shape"
+    ] = "下ヒゲ長型"
+
+    x.loc[
+        (x["upper_ratio"] >= 0.6) &
+        (x["lower_ratio"] <= 0.2),
+        "shape"
+    ] = "上ヒゲ長型"
+
+    return x
+
+
+# -----------------------------
+# 3. 複数足パターン分析
+# -----------------------------
+
+def detect_patterns(df):
+    patterns = [[] for _ in range(len(df))]
+
+    for i in range(len(df)):
+        row = df.iloc[i]
+
+        if row["shape"] == "十字線型":
+            patterns[i].append("十字線型")
+
+        if row["shape"] == "下ヒゲ長型":
+            patterns[i].append("下ヒゲ長型")
+
+        if row["shape"] == "上ヒゲ長型":
+            patterns[i].append("上ヒゲ長型")
+
+        if i == 0:
+            continue
+
+        prev = df.iloc[i - 1]
+
+        # 包み足型
+        bullish_engulf = (
+            prev["close"] < prev["open"]
+            and row["close"] > row["open"]
+            and row["open"] <= prev["close"]
+            and row["close"] >= prev["open"]
         )
 
-        rgb, red_mask, green_mask, objects = (
-            analyze_image(image)
+        bearish_engulf = (
+            prev["close"] > prev["open"]
+            and row["close"] < row["open"]
+            and row["open"] >= prev["close"]
+            and row["close"] <= prev["open"]
         )
 
-        df = pd.DataFrame(objects)
+        if bullish_engulf:
+            patterns[i].append("陽線の包み足型")
 
-        st.header("3. 色領域分析")
+        if bearish_engulf:
+            patterns[i].append("陰線の包み足型")
 
-        c1, c2, c3 = st.columns(3)
-
-        c1.metric(
-            "赤色画素数",
-            f"{np.count_nonzero(red_mask):,}"
+        # はらみ足型
+        inside = (
+            row["high"] <= prev["high"]
+            and row["low"] >= prev["low"]
         )
 
-        c2.metric(
-            "緑色画素数",
-            f"{np.count_nonzero(green_mask):,}"
-        )
+        if inside:
+            patterns[i].append("はらみ足型")
 
-        c3.metric(
-            "検出領域数",
-            f"{len(objects)}"
-        )
+    df["patterns"] = [
+        "、".join(p) if p else "該当なし"
+        for p in patterns
+    ]
 
-        col1, col2 = st.columns(2)
+    return df
 
-        with col1:
-            st.image(
-                red_mask,
-                caption="赤色領域",
-                use_container_width=True
-            )
 
-        with col2:
-            st.image(
-                green_mask,
-                caption="緑色領域",
-                use_container_width=True
-            )
+# -----------------------------
+# 4. チャート描画
+# -----------------------------
 
-        # -------------------------
-        # 検出位置の表示
-        # -------------------------
+def draw_chart(df, palette):
+    fig, ax = plt.subplots(figsize=(15, 6))
 
-        st.header("4. 検出位置")
+    for _, row in df.iterrows():
+        o = row["open"]
+        h = row["high"]
+        l = row["low"]
+        c = row["close"]
+        x = row["index"]
 
-        overlay = rgb.copy()
-
-        for obj in objects:
-
-            x = obj["X座標"]
-            y = obj["Y座標"]
-            w = obj["幅"]
-            h = obj["高さ"]
-
-            color = (
-                (255, 80, 80)
-                if obj["色"] == "赤"
-                else (50, 220, 100)
-            )
-
-            cv2.rectangle(
-                overlay,
-                (x, y),
-                (x+w, y+h),
-                color,
-                2
-            )
-
-        st.image(
-            overlay,
-            caption="検出領域の表示",
-            use_container_width=True
-        )
-
-        # -------------------------
-        # 分析表
-        # -------------------------
-
-        st.header("5. 分析結果")
-
-        if len(df) > 0:
-
-            st.dataframe(
-                df,
-                use_container_width=True,
-                hide_index=True
-            )
-
-            st.subheader("形状の分類")
-
-            st.bar_chart(
-                df["形状"].value_counts()
-            )
-
-            st.subheader("色の分類")
-
-            st.bar_chart(
-                df["色"].value_counts()
-            )
-
-            csv = df.to_csv(
-                index=False,
-                encoding="utf-8-sig"
-            )
-
-            st.download_button(
-                "分析結果CSVをダウンロード",
-                data=csv,
-                file_name="image_analysis_ver3.csv",
-                mime="text/csv"
-            )
-
+        if c > o:
+            color = palette["up"]
+        elif c < o:
+            color = palette["down"]
         else:
-            st.warning(
-                "認識できる色領域がありません。"
-                "色や画像の大きさを確認してください。"
-            )
+            color = palette["neutral"]
 
-        st.success("画像分析が完了しました。")
+        ax.plot([x, x], [l, h], color=color, linewidth=1.2)
 
-    except Exception as e:
+        bottom = min(o, c)
+        height = abs(c - o)
 
-        st.error(
-            f"画像分析中にエラーが発生しました: {e}"
+        if height < 0.001:
+            height = 0.001
+
+        rect = Rectangle(
+            (x - 0.3, bottom),
+            0.6,
+            height,
+            facecolor=color,
+            edgecolor=color
         )
 
+        ax.add_patch(rect)
+
+    ax.set_title("Synthetic Candlestick Chart")
+    ax.set_xlabel("Candle Index")
+    ax.set_ylabel("Synthetic Price")
+    ax.grid(alpha=0.2)
+
+    return fig
+
+
+# -----------------------------
+# 5. サイドバー
+# -----------------------------
+
+st.sidebar.header("設定")
+
+count = st.sidebar.slider(
+    "ローソク足の本数",
+    30, 300, 100
+)
+
+seed = st.sidebar.number_input(
+    "データ生成シード",
+    min_value=1,
+    max_value=999999,
+    value=42
+)
+
+volatility = st.sidebar.slider(
+    "架空データの変動幅",
+    0.1, 3.0, 1.0
+)
+
+palette_name = st.sidebar.selectbox(
+    "配色",
+    ["赤・青", "緑・赤", "白・黒"]
+)
+
+if palette_name == "赤・青":
+    palette = {
+        "up": "#E53935",
+        "down": "#1E88E5",
+        "neutral": "#888888"
+    }
+elif palette_name == "緑・赤":
+    palette = {
+        "up": "#16A34A",
+        "down": "#DC2626",
+        "neutral": "#888888"
+    }
 else:
+    palette = {
+        "up": "#FFFFFF",
+        "down": "#555555",
+        "neutral": "#888888"
+    }
 
-    st.header("2. サンプル画像")
+# -----------------------------
+# 6. データ生成・分析
+# -----------------------------
 
-    st.write(
-        "画像をアップロードすると自動的に分析が始まります。"
+df = generate_data(
+    n=count,
+    seed=int(seed),
+    volatility=volatility
+)
+
+df = calculate_features(df)
+df = detect_patterns(df)
+
+# -----------------------------
+# 7. チャート表示
+# -----------------------------
+
+st.subheader("① チャート")
+
+fig = draw_chart(df, palette)
+st.pyplot(fig)
+plt.close(fig)
+
+# -----------------------------
+# 8. 基本統計
+# -----------------------------
+
+st.subheader("② 基本分析")
+
+bull = int((df["direction"] == "陽線").sum())
+bear = int((df["direction"] == "陰線").sum())
+doji = int((df["shape"] == "十字線型").sum())
+
+c1, c2, c3, c4 = st.columns(4)
+
+c1.metric("陽線数", bull)
+c2.metric("陰線数", bear)
+c3.metric("十字線型", doji)
+c4.metric("平均実体", round(df["body"].mean(), 3))
+
+# -----------------------------
+# 9. 形状分析
+# -----------------------------
+
+st.subheader("③ 形状分析")
+
+shape_counts = df["shape"].value_counts()
+
+st.bar_chart(shape_counts)
+
+# -----------------------------
+# 10. パターン分析
+# -----------------------------
+
+st.subheader("④ パターン検出")
+
+pattern_counts = (
+    df[df["patterns"] != "該当なし"]["patterns"]
+    .value_counts()
+)
+
+if len(pattern_counts) > 0:
+    st.dataframe(
+        pattern_counts.rename("検出数"),
+        use_container_width=True
     )
+else:
+    st.info("今回のデータでは対象パターンが見つかりませんでした。")
 
-    st.success(
-        "アプリは正常に起動しています。"
-    )
+# -----------------------------
+# 11. 連続性分析
+# -----------------------------
 
-st.divider()
+st.subheader("⑤ 連続性分析")
+
+df["same_direction"] = (
+    df["direction"] == df["direction"].shift(1)
+)
+
+same_count = int(df["same_direction"].sum())
+
+st.write(
+    f"前の足と同じ方向だった回数：{same_count}"
+)
+
+st.write(
+    f"連続性の割合：{same_count / max(1, len(df)-1) * 100:.1f}%"
+)
+
+# -----------------------------
+# 12. ヒゲ分析
+# -----------------------------
+
+st.subheader("⑥ ヒゲ分析")
+
+wick_df = df[["upper_wick", "lower_wick"]].copy()
+
+st.line_chart(wick_df)
+
+# -----------------------------
+# 13. 分析レポート
+# -----------------------------
+
+st.subheader("⑦ 分析レポート")
+
+st.write("今回の架空データの特徴")
+
+if df["body"].mean() > df["range"].mean() * 0.5:
+    st.write("- 平均的に実体が値幅の半分以上を占めています。")
+else:
+    st.write("- 平均的に実体は値幅に対して比較的小さめです。")
+
+if df["upper_wick"].mean() > df["lower_wick"].mean():
+    st.write("- 平均上ヒゲ長が平均下ヒゲ長を上回っています。")
+elif df["upper_wick"].mean() < df["lower_wick"].mean():
+    st.write("- 平均下ヒゲ長が平均上ヒゲ長を上回っています。")
+else:
+    st.write("- 平均上下ヒゲ長はほぼ同じです。")
+
+st.write(
+    f"- 検出パターン数："
+    f"{int((df['patterns'] != '該当なし').sum())}"
+)
 
 st.caption(
-    "Candle Image Lab Ver.3 | Educational image processing"
+    "このレポートは架空データの形状説明です。"
+    "実際の相場予測や売買判断を示すものではありません。"
 )
+
+# -----------------------------
+# 14. 詳細データ
+# -----------------------------
+
+st.subheader("⑧ 全ローソク足データ")
+
+st.dataframe(
+    df,
+    use_container_width=True,
+    height=400
+)
+
+# -----------------------------
+# 15. CSV保存
+# -----------------------------
+
+st.subheader("⑨ データ保存")
+
+csv = df.to_csv(index=False).encode("utf-8-sig")
+
+st.download_button(
+    label="分析結果をCSVでダウンロード",
+    data=csv,
+    file_name="candle_analysis_ver7.csv",
+    mime="text/csv"
+)
+
+# -----------------------------
+# 16. 再現情報
+# -----------------------------
+
+st.subheader("⑩ 再現情報")
+
+st.write({
+    "version": "7.0",
+    "created_at": datetime.now().isoformat(timespec="seconds"),
+    "seed": int(seed),
+    "candle_count": count,
+    "volatility": volatility,
+    "palette": palette_name
+})
+
+st.success("分析処理が完了しました。")
