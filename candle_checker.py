@@ -4,46 +4,44 @@ import numpy as np
 from PIL import Image, ImageOps
 import io
 import zipfile
-import json
 import hashlib
 
 st.set_page_config(
-    page_title="Pattern Image Library",
-    page_icon="🖼️",
+    page_title="Image Pattern Finder Ver.15",
+    page_icon="🔍",
     layout="wide"
 )
 
-st.title("🖼️ Pattern Image Library Ver.14")
-st.caption("画像登録・管理・類似画像検索")
+st.title("🔍 Image Pattern Finder Ver.15")
+st.caption("画像ライブラリ・自動類似画像検索")
 
-# =====================================
-# セッションデータ
-# =====================================
+# ==================================
+# データ保存
+# ==================================
 
 if "library" not in st.session_state:
     st.session_state.library = {}
 
-if "results" not in st.session_state:
-    st.session_state.results = []
+if "last_query_hash" not in st.session_state:
+    st.session_state.last_query_hash = None
 
-# =====================================
+# ==================================
 # 画像処理
-# =====================================
+# ==================================
 
 def load_image(data):
-    image = Image.open(io.BytesIO(data)).convert("RGB")
-    return image
+    return Image.open(io.BytesIO(data)).convert("RGB")
 
-def image_hash(data):
+
+def get_hash(data):
     return hashlib.sha256(data).hexdigest()
+
 
 def extract_features(image):
     image = ImageOps.grayscale(image)
     image = ImageOps.fit(image, (96, 96))
 
     arr = np.asarray(image, dtype=np.float32) / 255.0
-
-    # 明るさの違いを軽減
     arr = arr - arr.mean()
 
     norm = np.linalg.norm(arr)
@@ -52,6 +50,7 @@ def extract_features(image):
         arr = arr / norm
 
     return arr.flatten()
+
 
 def compare_images(image1, image2):
     a = extract_features(image1)
@@ -63,266 +62,176 @@ def compare_images(image1, image2):
 
     return round(float(score), 2)
 
-# =====================================
-# ZIPからライブラリを復元
-# =====================================
 
-st.header("① ライブラリの復元")
+# ==================================
+# ライブラリ登録
+# ==================================
 
-restore_file = st.file_uploader(
-    "以前保存したライブラリZIPを選択",
-    type=["zip"],
-    key="restore_zip"
-)
+st.header("① 比較用画像ライブラリ")
 
-if restore_file is not None:
-    if st.button("ZIPから画像を復元"):
-        try:
-            restored = 0
-
-            with zipfile.ZipFile(restore_file) as archive:
-                for filename in archive.namelist():
-
-                    if not filename.lower().endswith(
-                        (".png", ".jpg", ".jpeg")
-                    ):
-                        continue
-
-                    data = archive.read(filename)
-
-                    try:
-                        image = load_image(data)
-                    except Exception:
-                        continue
-
-                    name = filename.split("/")[-1]
-                    digest = image_hash(data)
-
-                    st.session_state.library[digest] = {
-                        "name": name,
-                        "data": data,
-                        "image": image
-                    }
-
-                    restored += 1
-
-            st.success(f"{restored}枚を復元しました。")
-            st.rerun()
-
-        except Exception as e:
-            st.error(f"ZIPを読み込めませんでした: {e}")
-
-# =====================================
-# 画像登録
-# =====================================
-
-st.divider()
-st.header("② 画像を登録")
-
-uploaded_files = st.file_uploader(
-    "画像を複数選択",
+files = st.file_uploader(
+    "比較用画像を複数アップロード",
     type=["png", "jpg", "jpeg"],
     accept_multiple_files=True,
-    key="image_upload"
+    key="library_upload"
 )
 
-if uploaded_files:
-    if st.button("選択した画像をライブラリに追加"):
+if files:
+    added = 0
 
-        added = 0
-        duplicated = 0
+    for file in files:
+        data = file.getvalue()
+        digest = get_hash(data)
 
-        for file in uploaded_files:
-            data = file.getvalue()
-            digest = image_hash(data)
-
-            if digest in st.session_state.library:
-                duplicated += 1
-                continue
-
+        if digest not in st.session_state.library:
             try:
                 image = load_image(data)
 
                 st.session_state.library[digest] = {
                     "name": file.name,
-                    "data": data,
-                    "image": image
+                    "image": image,
+                    "data": data
                 }
 
                 added += 1
 
             except Exception:
-                st.warning(f"{file.name} は読み込めませんでした。")
+                st.warning(f"{file.name} を読み込めませんでした。")
 
-        st.success(
-            f"{added}枚を追加、{duplicated}枚は登録済みでした。"
-        )
+    if added:
+        st.success(f"{added}枚をライブラリに追加しました。")
 
-# =====================================
-# ライブラリ一覧
-# =====================================
-
-st.divider()
-st.header("③ 登録画像一覧")
 
 library = st.session_state.library
 
-st.metric("登録画像数", len(library))
+st.write(f"登録画像数：{len(library)}枚")
+
+# ==================================
+# ライブラリ表示
+# ==================================
 
 if library:
-
-    entries = list(library.items())
-
     cols = st.columns(4)
 
-    for i, (digest, item) in enumerate(entries):
-
+    for i, (digest, item) in enumerate(library.items()):
         with cols[i % 4]:
-
             st.image(
                 item["image"],
+                caption=item["name"],
                 use_container_width=True
             )
 
-            st.caption(item["name"])
-
             if st.button(
-                "この画像を削除",
+                "削除",
                 key=f"delete_{digest}"
             ):
                 del st.session_state.library[digest]
                 st.rerun()
 
-else:
-    st.info("まだ画像が登録されていません。")
 
-# =====================================
-# ライブラリのバックアップ
-# =====================================
+# ==================================
+# ZIP保存
+# ==================================
 
 st.divider()
-st.header("④ ライブラリを保存")
+st.header("② ライブラリ保存")
 
 if library:
-
-    zip_buffer = io.BytesIO()
+    buffer = io.BytesIO()
 
     with zipfile.ZipFile(
-        zip_buffer,
+        buffer,
         "w",
         zipfile.ZIP_DEFLATED
     ) as archive:
 
-        manifest = []
-
         for digest, item in library.items():
-
-            safe_name = item["name"].replace("/", "_")
-            archive_name = f"images/{safe_name}"
-
+            name = item["name"].replace("/", "_")
             archive.writestr(
-                archive_name,
+                f"images/{digest[:10]}_{name}",
                 item["data"]
             )
 
-            manifest.append({
-                "name": item["name"],
-                "hash": digest
-            })
-
-        archive.writestr(
-            "library.json",
-            json.dumps(
-                manifest,
-                ensure_ascii=False,
-                indent=2
-            )
-        )
-
     st.download_button(
-        "📦 ライブラリをZIPで保存",
-        data=zip_buffer.getvalue(),
-        file_name="pattern_library.zip",
+        "📦 画像ライブラリを保存",
+        data=buffer.getvalue(),
+        file_name="image_library.zip",
         mime="application/zip"
     )
 
-else:
-    st.caption("画像を登録すると保存できます。")
 
-# =====================================
-# 類似画像検索
-# =====================================
+# ==================================
+# 検索画像アップロード
+# ==================================
 
 st.divider()
-st.header("⑤ 類似画像を検索")
+st.header("③ 検索画像")
 
 query_file = st.file_uploader(
-    "検索する画像をアップロード",
+    "比較したい画像をアップロード",
     type=["png", "jpg", "jpeg"],
-    key="query_image"
+    key="query_upload"
 )
+
+# ==================================
+# アップロード直後に自動分析
+# ==================================
 
 if query_file is not None:
 
-    query_image = load_image(query_file.getvalue())
+    query_data = query_file.getvalue()
+    query_hash = get_hash(query_data)
+
+    query_image = load_image(query_data)
+
+    st.subheader("アップロード画像")
 
     st.image(
         query_image,
-        caption="検索元画像",
-        width=400
+        width=450
     )
 
     if not library:
-        st.warning("先に比較用画像を登録してください。")
 
-    elif st.button("🔍 類似画像を検索", type="primary"):
+        st.warning(
+            "先に比較用画像をライブラリへ登録してください。"
+        )
 
-        results = []
+    else:
 
-        for digest, item in library.items():
+        with st.spinner("画像を比較しています..."):
 
-            score = compare_images(
-                query_image,
-                item["image"]
+            results = []
+
+            for digest, item in library.items():
+
+                score = compare_images(
+                    query_image,
+                    item["image"]
+                )
+
+                results.append({
+                    "name": item["name"],
+                    "score": score,
+                    "image": item["image"]
+                })
+
+            results.sort(
+                key=lambda x: x["score"],
+                reverse=True
             )
 
-            results.append({
-                "name": item["name"],
-                "score": score,
-                "image": item["image"],
-                "hash": digest
-            })
+        st.session_state.last_query_hash = query_hash
 
-        results.sort(
-            key=lambda x: x["score"],
-            reverse=True
-        )
+        # ==================================
+        # 結果表示
+        # ==================================
 
-        st.session_state.results = results
-
-        st.session_state.query_data = (
-            query_file.getvalue()
-        )
-
-# =====================================
-# 検索結果
-# =====================================
-
-if st.session_state.results:
-
-    st.divider()
-    st.header("⑥ 類似画像 TOP3")
-
-    query_data = st.session_state.get(
-        "query_data"
-    )
-
-    if query_data:
-
-        query_image = load_image(query_data)
+        st.divider()
+        st.header("④ 自動分析結果 TOP3")
 
         for rank, result in enumerate(
-            st.session_state.results[:3],
+            results[:3],
             start=1
         ):
 
@@ -331,7 +240,7 @@ if st.session_state.results:
             )
 
             st.metric(
-                "画像の類似度（参考値）",
+                "画像の類似度",
                 f"{result['score']}%"
             )
 
@@ -340,7 +249,7 @@ if st.session_state.results:
             with col1:
                 st.image(
                     query_image,
-                    caption="検索元画像",
+                    caption="アップロード画像",
                     use_container_width=True
                 )
 
@@ -353,15 +262,20 @@ if st.session_state.results:
 
             st.divider()
 
-# =====================================
-# 全削除
-# =====================================
+        st.caption(
+            "類似度は画像の画素特徴による参考値です。"
+        )
 
-st.header("⑦ ライブラリ管理")
 
-if st.button("登録画像をすべて削除"):
+# ==================================
+# 管理
+# ==================================
+
+st.header("⑤ 管理")
+
+if st.button("ライブラリをすべて削除"):
     st.session_state.library = {}
-    st.session_state.results = []
+    st.session_state.last_query_hash = None
     st.rerun()
 
-st.caption("Ver.14 | Image Library & Similarity Finder")
+st.caption("Ver.15 | Automatic Image Comparison")
